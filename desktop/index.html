@@ -13,7 +13,7 @@
     </span>
   </button>
   <div id="projectMenu" hidden>
-    <input id="projectFilter" type="text" role="searchbox" placeholder="搜索项目名称或路径" aria-label="搜索项目">
+    <input id="projectFilter" type="text" role="searchbox" placeholder="搜索项目名称或路径" aria-label="搜索项目" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
     <div id="projectList"></div>
     <div class="projectMenuFoot">
       <button id="choose" type="button">选择其他目录…</button>
@@ -27,7 +27,7 @@
 </div></header>
 <main>
 <aside>
-<form id="create" class="row"><input aria-required="true" maxlength="200" placeholder="新任务名称"><button>新建</button></form>
+<form id="create" class="row"><input aria-required="true" maxlength="200" placeholder="新任务名称" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"><button>新建</button></form>
 <nav><button id="active">进行中</button><button id="archive">已归档</button></nav>
 <div id="tasks"></div><div id="pages" class="row"></div>
 <div id="tools"><button id="trees">工作区</button><button id="environment">环境管理</button><button id="manual">使用文档</button></div>
@@ -40,7 +40,7 @@
 </aside>
 <div id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="调整左侧边栏宽度" title="拖拽调整宽度，双击恢复默认"></div>
 <section id="work">
-<form class="row" id="search"><input type="text" role="searchbox" placeholder="搜索项目中的聊天内容"><button>搜索</button></form>
+<form class="row" id="search"><input type="text" role="searchbox" placeholder="搜索项目中的聊天内容" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false"><button>搜索</button></form>
 <div id="detail"></div>
 </section>
 <section id="settings" hidden>
@@ -97,6 +97,12 @@ async function run(fn){
 }
 function add(parent,tag,text='',cls=''){
   const el=document.createElement(tag)
+  if(tag==='input'||tag==='textarea'){
+    el.setAttribute('autocapitalize','off')
+    el.setAttribute('autocorrect','off')
+    el.setAttribute('autocomplete','off')
+    el.spellcheck=false
+  }
   el.className=cls
   el.textContent=text
   parent.append(el)
