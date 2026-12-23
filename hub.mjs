@@ -1,4 +1,4 @@
-import {schema,contextStatus,configureContext,promptContext} from './context.mjs'
+import {schema,contextStatus,configureContext,promptContext,validateFilter} from './context.mjs'
 import {clients} from './providers.mjs'
 import { chatList } from './chats.mjs'
 import { DatabaseSync } from 'node:sqlite'
@@ -252,7 +252,7 @@ async function execute(name, args, cached = false) {
       }
       return configureContext(db,args)
     }
-    if(['codexTarget','resumePreview'].includes(name))await sync(db,workspace,null,id)
+    if(name==='codexTarget'||(name==='resumePreview'&&args.refresh))await sync(db,workspace,null,id)
     if(name==='checkpoint'||(name==='portable' && args.exclude && args.mode!=='lite')){
       for(const row of db.prepare('SELECT native FROM bindings WHERE session=?').all(id)){
         if(row.native!==args.exclude && /^(cursor|codex):(?!paste-)/.test(row.native))await sync(db,workspace,row.native)
@@ -297,6 +297,10 @@ async function execute(name, args, cached = false) {
       const limit=Math.min(cap,args.budget??cap)
       const preview=name==='resumePreview'
       const exclude=preview?native:args.exclude??''
+      const filter=args.filter
+      const peers=preview||filter?chatList(db,{id}):[]
+      validateFilter(filter,exclude,peers.map(c=>c.native),args.mode)
+      const selected=filter?JSON.stringify(filter.sources):null
       let history
       if(args.mode!=='lite'){
         if(!cached || (name==='portable'&&!exclude))await sync(db,workspace)
@@ -311,27 +315,31 @@ async function execute(name, args, cached = false) {
           ), ranked AS (
             SELECT c.native,m.role,substr(m.body,1,?) AS body,length(m.body)>? AS clipped,
               m.time,c.modified,m.seq,p.position,row_number() OVER (
-                PARTITION BY c.native ORDER BY m.seq DESC) AS n
+                PARTITION BY c.native ORDER BY m.seq DESC) AS n,
+              1+count(*) FILTER (WHERE m.role='user') OVER (
+                PARTITION BY c.native ORDER BY m.seq DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS turnNumber
             FROM current c JOIN messages m USING(file)
             LEFT JOIN checkpoint_positions p ON p.session=? AND p.native=c.native AND p.revision=?
-            WHERE c.rank=1
+            WHERE c.rank=1 AND (? IS NULL OR c.native IN
+              (SELECT json_extract(value,'$.native') FROM json_each(?)))
           )
-          SELECT * FROM ranked WHERE ? OR CASE
+          SELECT * FROM ranked WHERE (? IS NULL OR (CASE WHEN ? THEN turnNumber ELSE n END)<=(
+            SELECT json_extract(value,'$.limit') FROM json_each(?) WHERE json_extract(value,'$.native')=ranked.native))
+            AND (? OR CASE
             WHEN ? IS NULL THEN n<=2
             WHEN position IS NOT NULL THEN seq>position
             WHEN time IS NOT NULL THEN time>?
-            ELSE modified>? AND n<=2 END
+            ELSE modified>? AND n<=2 END)
           ORDER BY n,modified DESC,native
-        `).iterate(id,exclude,size,size,id,task.revision,Number(args.mode==='full'),
+        `).iterate(id,exclude,size,size,id,task.revision,selected,selected,selected,Number(filter?.unit==='turns'),selected,Number(args.mode==='full'),
           point?.created??null,point?.created??0,point?.created??0)
       }
-      const result=restore({workspace,task,point,state,mode:args.mode,limit,history})
+      const result=restore({workspace,task,point:filter&&!filter.summary?null:point,state,mode:args.mode,limit,history})
       if(!preview)return result
-      const peers=chatList(db,{id})
       if(!peers.some(c=>c.native===native))throw Error('目标已不可用，请刷新任务')
-      return {tokens:tokens(result),limit,truncated:result.budget.truncated,summary:!!result.point?.summary,agent:result.point?.agent,
+      return {payload:args.copy?result:undefined,tokens:tokens(result),limit,truncated:result.budget.truncated,summary:!!result.point?.summary,agent:result.point?.agent,
         members:peers.map(c=>c.native),
-        sources:peers.filter(c=>c.native!==native).map(c=>({native:c.native,title:c.title,
+        sources:peers.filter(c=>c.native!==native&&(!filter||filter.sources.some(x=>x.native===c.native))).map(c=>({native:c.native,title:c.title,
           count:result.chats.find(item=>item.native===c.native)?.messages.length??0}))}
     }
     const chats = chatList(db, { id })
@@ -356,10 +364,11 @@ async function execute(name, args, cached = false) {
 
 const [command, raw, ...rest] = process.argv.slice(2)
 if (raw === '--cached') {
-  actions.context=['Configure local handoff',{id,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
+  const filter=z.object({unit:z.enum(['messages','turns']).optional(),summary:z.boolean(),sources:z.array(z.object({native:field,limit:z.number().int().min(1).max(100)}))}).optional()
+  actions.context=['Configure local handoff',{id,filter,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
     confirmed:z.boolean().default(false),members:z.array(field).default([]),mode:z.enum(['lite','default','full']).default('default')}]
   actions.chatSnapshot = ['Visible project chats',{...actions.list[1],task:id.optional()}]
-  actions.resumePreview=['Preview one-shot context',{...actions.resume[1],id,native:field}]
+  actions.resumePreview=['Preview one-shot context',{...actions.resume[1],id,native:field,filter,refresh:z.boolean().default(true),copy:z.boolean().default(false)}]
   actions.codexTarget = ['Refresh Codex handoff',{id,mode:z.literal('lite').default('lite')}]
   actions.portable = ['Portable handoff',actions.resume[1]]
   actions.importChat = ['Import pasted conversation',{provider:z.enum(clients),title:field.max(200),body:field.max(250000)}]
@@ -411,8 +420,8 @@ if (command === 'projects' && raw === '-') {
       if(statSync(dbFile(workspace),{throwIfNoEntry:false})?.isFile()){
         const db=open(workspace)
         try{
-          const text=await promptContext(db,match.native,(id,mode,exclude)=>
-            execute('portable',{workspace,id,mode,exclude},true))
+          const text=await promptContext(db,match.native,(id,mode,exclude,filter)=>
+            execute('portable',{workspace,id,mode,exclude,filter},true))
           if(text)output=raw==='cursor'?{continue:true,additional_context:text}:
             {hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:text}}
         }finally{db.close()}

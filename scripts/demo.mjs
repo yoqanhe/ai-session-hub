@@ -27,9 +27,10 @@ function demo(){
             '已完成地图分区缓存，离线时可读取最近一次下载的数据。\n\n**下一步**　模拟网络中断，验证断点续传和缓存过期。','已完成合并策略。下一步验证并发修改。','已完成卡片布局。下一步检查深色模式。'
           ][tasks.indexOf(task)]}}
       case 'resumePreview':{
-        const sources=chats.filter(c=>c.session===args.id&&c.native!==args.native)
-          .map(c=>({native:c.native,title:c.title,count:args.mode==='lite'?0:c.messages.length}))
-        return {summary:true,tokens:args.mode==='lite'?90:240,limit:4096,members:chats.filter(c=>c.session===args.id).map(c=>c.native),sources}
+        const caps=new Map(args.filter?.sources.map(c=>[c.native,c.limit]))
+        const sources=chats.filter(c=>c.session===args.id&&c.native!==args.native&&(!args.filter||caps.has(c.native)))
+          .map(c=>({native:c.native,title:c.title,count:args.mode==='lite'?0:Math.min(c.messages.length,caps.get(c.native)??Infinity)}))
+        return {summary:args.filter?.summary??true,tokens:args.mode==='lite'?90:240,limit:4096,members:chats.filter(c=>c.session===args.id).map(c=>c.native),sources}
       }
       case 'preview':return {messages:chats.find(c=>c.native===args.native).messages}
       case 'search':return chats.filter(c=>c.title.includes(args.query)).map(c=>({...c,role:'user',excerpt:c.title}))

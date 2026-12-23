@@ -50,7 +50,7 @@ The project chat view checks indexed records on focus and every ten seconds whil
 
 ## Context in existing Cursor and Codex threads
 
-Choose the sync direction on the destination thread (e.g. **从 Cursor 同步到 Codex** for Cursor → Codex) and confirm a mode. The next prompt in that thread within 15 minutes gets one handoff. Choose full for recent messages when a checkpoint exists. Copy-only is available for unsupported clients.
+Select a destination to include all other linked chats by default, or choose **自定义同步** in the linked chats header and pick a source and destination thread. Toggle tools or individual chats and set a cap per chat (1–100 messages or turns, default 5 messages). Choose **最近消息** for recent history within the token budget. Cursor and Codex load the selection on the next prompt within 15 minutes. Paste the copied context manually in other tools.
 
 Automatic context is off by default. Confirm **自动上下文同步** for the listed conversations. Stop hooks index turns and submit hooks attach new messages from the opposite client, up to 1500 tokens per prompt. Each destination has its own offset. This requires compatible, trusted hooks. Global revocation, archiving or changing bindings requires new consent. No prompt is submitted by Hub.
 

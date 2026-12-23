@@ -259,9 +259,48 @@ button.destructive:hover{background:#961521}
 .syncControl .globalContext{order:3;background:transparent;color:var(--sub);font-size:12px;padding:3px 7px;min-height:26px}
 .syncControl .globalContext:hover{background:var(--paper);color:var(--ink)}
 
-.taskDialog.syncDialog{width:min(480px,92vw);overflow-wrap:anywhere}
+.taskDialog.syncDialog{width:min(610px,92vw);overflow-wrap:anywhere}
 .syncDialog h2{margin-bottom:10px}
 .syncDialog>small,.syncDialog>b,.resumePreview strong{display:block}
 .syncDialog .segments,.syncDialog .resumePreview,.resumePreview strong{margin-top:10px}
 .syncDialog .resumePreview{padding:12px;max-height:180px}
 .resumePreview strong{font-size:12px}
+.syncDialog .segments,.syncGroups{display:flex;flex-wrap:wrap;max-width:100%;gap:4px}
+.syncDialog .segments button,.syncGroups button{padding:5px 9px}
+.syncLine,.syncChoice{display:flex;align-items:center;gap:8px;min-width:0}
+.syncDestinations,.syncRows{overflow:auto;margin:8px 0;max-height:108px}
+.syncRows{max-height:164px}
+.syncLine{padding:2px 4px 2px 0}
+.syncLine b,.syncChoice span{flex:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.syncLine input{width:48px;flex:none;padding:5px;text-align:center}
+.syncLine input:disabled{opacity:.45}
+.syncChoice{width:100%;padding:6px 9px;border-color:transparent;font-weight:500}
+.syncChoice[hidden]{display:none}
+.syncChoice:before{content:'';width:15px;height:15px;line-height:15px;flex:none;border:1px solid var(--control);border-radius:5px}
+.syncDestinations .syncChoice:before{border-radius:50%}
+.syncChoice[aria-pressed=true]{background:var(--wash)}
+.syncChoice[aria-pressed=true]:before{content:'✓';text-align:center}
+.syncGroups button[aria-pressed=true],.syncChoice[aria-pressed=true]:before{background:var(--ink);color:var(--paper)}
+.syncGroups button[aria-pressed=mixed]{background:var(--wash);border-color:var(--sub)}
+.summaryChoice{margin:8px 0}
+.syncDialog>.row{position:sticky;bottom:-22px;background:var(--paper);padding:12px 0;border-top:1px solid var(--line);margin:10px 0 -12px}
+#linked>h3 .customSync{margin-left:auto;color:var(--linked-accent)}
+#linked>h3 .customSync+.fold{margin-left:0}
+.taskDialog.syncDialog{height:min(740px,90vh);display:grid;grid-template-rows:auto minmax(0,1fr) clamp(84px,14vh,124px) auto auto;gap:10px;overflow:hidden}
+.syncDialog h2{margin:0}
+.syncBody{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.syncDialog .resumePreview{height:100%;margin:0;overflow:auto}
+.syncDialog .resumePreview[aria-busy=true]{opacity:.65}
+.syncDialog>small{min-height:3.1em}
+.syncDialog>.row{position:static;margin:0;padding:12px 0 0}
+.syncDialog>.row .primary{min-width:176px}
+.syncPair:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center}
+.pairOptions{position:relative;margin-top:8px;border:1px solid var(--line);border-radius:var(--r);height:clamp(128px,28vh,244px);overflow:auto;padding:4px}
+.pairOptions span span,.pairOptions small{display:block;text-overflow:ellipsis;overflow:hidden}
+.pairOptions .syncChoice{min-height:54px}
+.syncQuantity{margin:12px 0;padding:10px;background:var(--wash);border-radius:var(--r)}
+.syncQuantity .syncLine{flex-wrap:wrap}
+.syncQuantity .segments{margin:0;background:var(--paper)}
+.syncQuantity button{padding:5px 10px}
+.syncQuantity small{display:block;margin-top:4px}
+@media(max-height:540px){.taskDialog.syncDialog{overflow:auto;display:block}.syncDialog .resumePreview{height:94px}}
