@@ -1,0 +1,77 @@
+# AI Session Hub
+
+[简体中文](README.md) · English · [Installation](docs/INSTALL.md) · [Development](docs/DEVELOPMENT.md) · [Privacy](SECURITY.md)
+
+Continue a development task across coding assistants on one Mac. A shared task links native chats in the same workspace, keeps versioned checkpoints and retrieves history on demand. The desktop UI currently uses Chinese labels. This is a source preview, independent of the client vendors.
+
+![Task and destination selector with synthetic data](docs/images/overview.png)
+
+## Try it locally
+
+Install Node.js 22.18 or later and Xcode Command Line Tools. From the source directory run
+
+```bash
+npm ci
+npm run desktop
+npm run demo
+open dist/demo.html
+```
+
+The demo is an offline browser page with fictional tasks. Try selecting a tool, expanding a conversation, filtering by source and switching themes. It cannot launch clients or install hooks. To use the actual app, open `dist/AI Session Hub.app` in a stable location.
+
+**Chat text and Git metadata are stored in plaintext locally.** Read [SECURITY.md](SECURITY.md) before indexing a workspace. Review handoff content before sending it to a client or model.
+
+## Hand off a task
+
+1. Choose the project root with **选择项目**. Use the same real directory in each client.
+2. Click **同步历史**, create a task with **新建**, preview a conversation and select **关联到当前任务**.
+3. Save a concise checkpoint with **编辑交接摘要**. Switch to a destination and click **继续对话** or **新建对话**. Check the workspace before submitting any prefilled command.
+4. **环境管理** installs or removes Cursor and Codex integrations for the current user. Review changes and restart clients. Enable optional Hook switches individually. A configured hook may still require approval in the client.
+
+| Client | History | Handoff |
+| --- | --- | --- |
+| Cursor | Local transcripts, Stop hook | Editor bridge or prefilled draft |
+| Codex | Local sessions, Stop hook | Thread or new draft via deep link |
+| Claude Code | Main JSONL sessions, Stop hook | CLI resume or registered link |
+| Qoder | Project transcripts, Stop hook | CLI if it recognizes the session, IDE for new chats |
+| DeepSeek Harness | Local v4 compressed logs | Single terminal turn, Enter to send |
+| Trae / Trae CN | Local memory summaries | Version-dependent editor bridge |
+| Other tools | Manual paste | Review and copy a portable handoff |
+
+The project chat view checks indexed records on focus and every ten seconds while active. Missing files are hidden, with cached text retained. Use manual sync for new files without hooks. Imported notes have no native thread to reopen.
+
+![Markdown preview using sample history](docs/images/history.png)
+
+## Context in existing Cursor and Codex threads
+
+Choose **恢复到此对话** on the destination thread and confirm a mode. The next prompt in that thread within 15 minutes gets one handoff. Choose full for recent messages when a checkpoint exists. Copy-only is available for unsupported clients.
+
+Automatic context is off by default. Confirm **自动上下文同步** for the listed conversations. Stop hooks index turns and submit hooks attach new messages from the opposite client, up to 1500 tokens per prompt. Each destination has its own offset. This requires compatible, trusted hooks. Global revocation, archiving or changing bindings requires new consent. No prompt is submitted by Hub.
+
+## CLI and MCP
+
+From the target project directory, replace the example path and task ID.
+
+```bash
+hub=/absolute/path/to/ai-session-hub/hub.mjs
+node "$hub" create '{"title":"Offline maps"}'
+node "$hub" list
+node "$hub" bind '{"id":"TASK_ID","native":"cursor:CHAT_ID"}'
+node "$hub" checkpoint '{"id":"TASK_ID","revision":0,"agent":"cursor","summary":"Cache ready. Test reconnect."}'
+node "$hub" resume TASK_ID --default
+node "$hub" search '{"id":"TASK_ID","query":"cache"}'
+```
+
+Use the latest revision when writing a checkpoint. To connect another trusted stdio MCP client, set its command to the absolute Node executable and its arguments to `["/absolute/path/to/ai-session-hub/hub.mjs","mcp"]`. Supply the absolute workspace path to the session tools. See the [configuration examples](README.md#两端接入).
+
+Use `$session resume TASK_ID` in Codex or `/session resume TASK_ID` in Cursor. Omit the ID only for a single active task.
+
+| Mode | Contents |
+| --- | --- |
+| `--lite` | Task and latest summary |
+| `--default` | Summary and Git state, or two recent messages per chat when no checkpoint exists |
+| `--full` | Summary, Git state and up to ten recent messages per chat |
+
+The default cap is 4096 estimated tokens per resume response. Set `HUB_TOKEN_BUDGET` for the service or lower it with `--budget` (minimum 256). The cap excludes other calls, model responses and protocol overhead. Check `budget.truncated` before assuming the full history is present.
+
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

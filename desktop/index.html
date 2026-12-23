@@ -1,0 +1,1171 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; font-src data:; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>/* theme */</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><!-- icons --></defs></svg>
+<fieldset id="controls">
+<header><b class="brand"><img class="appIcon" alt="" src="data:image/png;base64,APP_ICON">AI Session Hub</b>
+<div id="projectPicker">
+  <button id="projectButton" type="button" aria-expanded="false" aria-controls="projectMenu" title="切换项目">
+    <span class="projectCurrent">
+      <b id="projectName">未选择项目</b>
+      <span id="path"></span>
+    </span>
+  </button>
+  <div id="projectMenu" hidden>
+    <input id="projectFilter" type="text" role="searchbox" placeholder="搜索项目名称或路径" aria-label="搜索项目">
+    <div id="projectList"></div>
+    <div class="projectMenuFoot">
+      <button id="choose" type="button">选择其他目录…</button>
+    </div>
+  </div>
+</div>
+<button id="refresh">刷新</button><button class="primary" id="sync">同步历史</button>
+<div id="appearance">
+  <button id="themeButton" aria-expanded="false" aria-controls="themeOptions"></button>
+  <div id="themeOptions" role="group" aria-label="选择主题" hidden></div>
+</div></header>
+<main>
+<aside>
+<form id="create" class="row"><input aria-required="true" maxlength="200" placeholder="新任务名称"><button>新建</button></form>
+<nav><button id="active">进行中</button><button id="archive">已归档</button></nav>
+<div id="tasks"></div><div id="pages" class="row"></div>
+<div id="tools"><button id="environment">环境管理</button><button id="manual">使用文档</button></div>
+<div id="hooks">
+<div class="row"><b>聊天记录索引</b><button id="checkHooks">刷新状态</button></div>
+<small>适用于本机所有项目</small>
+<div id="providers"></div>
+<small>开关显示 Hook 配置。Codex 可能需要在客户端确认信任。</small>
+</div>
+</aside>
+<section id="work">
+<form class="row" id="search"><input type="text" role="searchbox" placeholder="搜索项目中的聊天内容"><button>搜索</button></form>
+<div id="detail"></div>
+</section>
+<section id="settings" hidden>
+<div class="row toolhead"><b id="panelTitle"></b><button id="back">返回工作区</button></div>
+<div id="setup"></div>
+<div id="guide" hidden><!-- guide --></div>
+</section>
+</main>
+</fieldset>
+<footer role="status"><span id="status"></span><span id="error"></span></footer>
+<script>
+/* markdown bundle */
+const $ = id => document.getElementById(id)
+function icon(name){
+  const ns='http://www.w3.org/2000/svg'
+  const svg=document.createElementNS(ns,'svg')
+  svg.setAttribute('class','icon')
+  svg.setAttribute('viewBox','0 0 24 24')
+  svg.setAttribute('aria-hidden','true')
+  const use=document.createElementNS(ns,'use')
+  use.setAttribute('href','#i'+name)
+  svg.append(use)
+  return svg
+}
+for(const [selector,name] of Object.entries({
+  '#environment':'Settings2','#manual':'BookOpen','#choose':'FolderOpen','#refresh':'RefreshCw','#sync':'History',
+  '#create button':'Plus','#active':'Inbox','#archive':'Archive','#search button':'Search',
+  '#hooks b':'Settings2','footer':'Database'
+}))document.querySelector(selector).prepend(icon(name))
+const pending = new Map()
+let counter = 0, archived = false, offset = 0, selected, project
+function call(action,args={}) {
+  return new Promise((resolve,reject)=>{
+    const id = ++counter
+    pending.set(id,{resolve,reject})
+    window.webkit.messageHandlers.hub.postMessage({id,action,args})
+  })
+}
+function receive(id,encoded,failed){
+  const {resolve,reject}=pending.get(id)
+  pending.delete(id)
+  const text=new TextDecoder().decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)))
+  try { failed ? reject(Error(text)) : resolve(JSON.parse(text)) } catch(e){reject(e)}
+}
+async function run(fn){
+  if($('controls').disabled)return
+  $('controls').disabled=true
+  $('error').textContent=''
+  $('status').textContent='处理中…'
+  try { $('status').textContent=await fn() || '本机数据库 · '+new Date().toLocaleTimeString() }
+  catch(e){$('status').textContent='';$('error').textContent=e.message}
+  finally{$('controls').disabled=false}
+}
+function add(parent,tag,text='',cls=''){
+  const el=document.createElement(tag)
+  el.className=cls
+  el.textContent=text
+  parent.append(el)
+  return el
+}
+function button(parent,label,fn,cls){
+  const el=add(parent,'button',label,cls)
+  const symbol={'预览聊天':'Eye','关联到当前任务':'Link2','取消关联':'Unlink','归档':'Archive','保存检查点':'FileText'}[label]
+  if(symbol)el.prepend(icon(symbol))
+  if(label==='取消关联')el.classList.add('ghost')
+  el.onclick=()=>run(fn)
+  return el
+}
+const themes={light:['浅色','Sun'],dark:['深色','Moon'],system:['跟随系统','Monitor']}
+const themeButton=$('themeButton'),themeOptions=$('themeOptions')
+function displayTheme(value){
+  document.documentElement.dataset.theme=value
+  const [label,symbol]=themes[value]
+  themeButton.replaceChildren(icon(symbol))
+  themeButton.title='切换主题 · 当前'+label
+  themeButton.setAttribute('aria-label',themeButton.title)
+  for(const item of themeOptions.children)item.setAttribute('aria-pressed',String(item.value===value))
+}
+function toggleThemes(open){
+  themeOptions.hidden=!open
+  themeButton.setAttribute('aria-expanded',String(open))
+  if(open)themeOptions.querySelector('[aria-pressed=true]').focus()
+}
+for(const [value,[label,symbol]] of Object.entries(themes)){
+  const item=add(themeOptions,'button',label)
+  item.value=value
+  item.prepend(icon(symbol))
+  item.append(icon('Check'))
+  item.onclick=async()=>{
+    toggleThemes(false)
+    themeButton.focus()
+    try{
+      await call('setTheme',{theme:value})
+      displayTheme(value)
+    }catch(error){$('error').textContent=error.message}
+  }
+}
+displayTheme(document.documentElement.dataset.theme || 'system')
+themeButton.onclick=()=>toggleThemes(themeOptions.hidden)
+for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{
+  if(!$('appearance').contains(e.target))toggleThemes(false)
+})
+$('appearance').onkeydown=e=>{
+  if(e.key==='Escape'){toggleThemes(false);themeButton.focus()}
+  if(['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault()
+    if(themeOptions.hidden)return toggleThemes(true)
+    const options=[...themeOptions.children]
+    const next=options.indexOf(document.activeElement)+(e.key==='ArrowDown'?1:-1)
+    options[(next+options.length)%options.length].focus()
+  }
+}
+function segments(parent,label,choices,initial,onChange){
+  const group=add(parent,'div','','segments')
+  group.setAttribute('role','radiogroup')
+  group.setAttribute('aria-label',label)
+  const buttons=Object.entries(choices).map(([value,name])=>{
+    const item=add(group,'button',name)
+    item.type='button'
+    item.value=value
+    item.setAttribute('role','radio')
+    item.onclick=()=>{
+      if(group.value===value)return
+      choose(value)
+      onChange?.()
+    }
+    item.onkeydown=e=>{
+      const index=buttons.indexOf(item)
+      const next={ArrowRight:index+1,ArrowDown:index+1,ArrowLeft:index-1,ArrowUp:index-1,Home:0,End:buttons.length-1}[e.key]
+      if(next===undefined)return
+      e.preventDefault()
+      const target=buttons[(next+buttons.length)%buttons.length]
+      target.focus()
+      target.click()
+    }
+    return item
+  })
+  function choose(value){
+    group.value=value
+    for(const item of buttons){
+      item.tabIndex=item.value===value?0:-1
+      item.setAttribute('aria-checked',String(item.value===value))
+    }
+  }
+  group.choose=choose
+  choose(initial)
+  return group
+}
+function pager(parent,start,size,more,go){
+  if(start)button(parent,'上一页',()=>go(start-size))
+  if(start||more)add(parent,'small','第 '+(start/size+1)+' 页')
+  if(more)button(parent,'下一页',()=>go(start+size))
+}
+const detail=$('detail')
+let filters={title:'',provider:''}, chatPage=0
+function filterArgs(){
+  return {title:filters.title,provider:filters.provider || undefined}
+}
+let dismissPopup=()=>{}
+function taskPopup(anchor,t,position,operation,custom){
+  dismissPopup()
+  const modal=!!operation
+  const layer=add(document.body,'div','',modal?'taskOverlay':'taskLayer')
+  const box=add(layer,'div','',modal?'taskDialog':'taskMenu')
+  box.setAttribute('role',modal?'dialog':'menu')
+  box.setAttribute('aria-label',modal?operation:'任务操作')
+  if(modal)box.setAttribute('aria-modal','true')
+  $('controls').inert=true
+  function close(){
+    layer.remove()
+    $('controls').inert=false
+    dismissPopup=()=>{}
+    anchor.focus({preventScroll:true})
+  }
+  dismissPopup=close
+  layer.onpointerdown=e=>{if(e.target===layer)close()}
+  layer.oncontextmenu=e=>{e.preventDefault();close()}
+  layer.onkeydown=e=>{
+    if(e.isComposing)return
+    if(e.key==='Escape'){e.preventDefault();close();return}
+    const elements=[...box.querySelectorAll('button:enabled,input')]
+    if(e.key==='Tab'||(!modal&&['ArrowUp','ArrowDown'].includes(e.key))){
+      e.preventDefault()
+      const step=e.shiftKey||e.key==='ArrowUp'?-1:1
+      elements[(elements.indexOf(document.activeElement)+step+elements.length)%elements.length].focus()
+    }
+  }
+  if(custom)return custom(box,close)
+  const id=t.id
+  const title=anchor.querySelector('b').textContent
+  async function refreshTasks(){
+    if(selected===id)return list(offset)
+    const data=await call('list',{archived,offset,...filterArgs()})
+    renderTasks(data,offset)
+    if(!archived && $('chatList'))await chats(chatPage)
+  }
+  if(!modal){
+    function item(label,symbol,handler){
+      const el=add(box,'button',label)
+      el.prepend(icon(symbol))
+      el.setAttribute('role','menuitem')
+      el.onclick=()=>{close();handler()}
+      return el
+    }
+    item('重命名','Pencil',()=>taskPopup(anchor,t,null,'重命名'))
+    item('复制任务 ID','Copy',()=>run(async()=>{
+      await call('copyTaskID',{id})
+      return '任务 ID 已复制'
+    }))
+    item(t.archived?'恢复':'归档',t.archived?'ArchiveRestore':'Archive',()=>run(async()=>{
+      await call('archive',{id,archived:!t.archived})
+      await refreshTasks()
+    }))
+    item('删除任务','Trash2',()=>taskPopup(anchor,t,null,'删除任务')).className='danger'
+    box.style.left=Math.max(8,Math.min(position.x,innerWidth-box.offsetWidth-8))+'px'
+    box.style.top=Math.max(8,Math.min(position.y,innerHeight-box.offsetHeight-8))+'px'
+    box.querySelector('button').focus()
+    return
+  }
+  const deleting=operation==='删除任务'
+  add(box,'h2',deleting?'删除任务？':'重命名任务')
+  const form=add(box,'form')
+  let input
+  if(deleting){
+    add(form,'p','将永久删除「'+title+'」及其全部交接检查点，并解除聊天关联。此操作无法撤销。')
+    add(form,'small','各客户端的原始聊天及本地消息索引会保留。')
+  }else{
+    input=add(form,'input')
+    input.value=title
+    input.maxLength=200
+    input.setAttribute('aria-label','任务名称')
+  }
+  const buttons=add(form,'div','','row')
+  const cancel=add(buttons,'button','取消')
+  cancel.type='button'
+  cancel.onclick=close
+  const submit=add(buttons,'button',deleting?'确认删除':'保存',deleting?'destructive':'primary')
+  if(input){
+    input.oninput=()=>{submit.disabled=!input.value.trim()}
+    input.focus()
+    input.select()
+  }else cancel.focus()
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if(input&&!input.value.trim())return
+    close()
+    run(async()=>{
+      if(deleting){
+        await call('delete',{id,title,revision:t.revision,archived:!!t.archived})
+        await refreshTasks()
+        return '任务已删除，原始聊天已保留'
+      }
+      const saved=await call('rename',{id,previous:title,title:input.value.trim()})
+      anchor.querySelector('b').textContent=t.title=saved.title
+      if(id===selected && detail.querySelector('.taskHeading')){
+        detail.querySelector('.taskHeading').textContent=saved.title
+        detail.querySelector('.renameTask')?.remove()
+        detail.querySelector('.taskHeading').parentElement.hidden=false
+      }
+      return '任务已重命名'
+    })
+  }
+}
+function renderTasks(data,page){
+  $('tasks').replaceChildren()
+  $('pages').replaceChildren()
+  for(const t of data.sessions){
+    const el=button($('tasks'),'',()=>list(page,t.id),'task'+(selected===t.id?' selected':''))
+    add(el,'b',t.title)
+    el.setAttribute('aria-haspopup','menu')
+    el.title='右键管理任务'
+    el.oncontextmenu=e=>{
+      e.preventDefault()
+      if(!$('controls').disabled)taskPopup(el,t,{x:e.clientX,y:e.clientY})
+    }
+    el.onkeydown=e=>{
+      if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){
+        e.preventDefault()
+        const bounds=el.getBoundingClientRect()
+        taskPopup(el,t,{x:bounds.left+16,y:bounds.bottom})
+      }
+    }
+    add(el,'div')
+    add(el,'small','v'+t.revision+' · '+new Date(t.updated).toLocaleString())
+  }
+  pager($('pages'),page,40,data.sessions.length===40,p=>list(p))
+}
+async function list(page=0,id=null){
+  panel(null)
+  const data=await call('list',{archived,offset:page,...filterArgs()})
+  if(page>0&&!data.sessions.length)return list(Math.max(0,page-40))
+  offset=page
+  selected=id || data.sessions[0]?.id
+  $('active').className=archived?'':'selected'
+  $('archive').className=archived?'selected':''
+  renderTasks(data,page)
+  detail.replaceChildren()
+  if(selected)await show(selected)
+  else add(detail,'h3',archived?'暂无归档任务':'新建任务后，可关联下方聊天并保存交接摘要。')
+  if(!archived)await chats(chatPage,page===chatPage?data:null)
+}
+function chatHeader(card,chat){
+  const header=add(card,'div','','chatHeader')
+  add(header,'b',chat.title).title=chat.title
+  const date=new Date(chat.activity)
+  add(header,'small',date.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})).title=date.toLocaleString()
+  const meta=add(card,'div','','meta')
+  const [provider,id]=chat.native.split(':')
+  const label=id.startsWith('paste-')?' · 导入':provider==='trae'?' · 记忆摘要':''
+  add(meta,'span',(providers[provider]||provider)+label,'badge')
+  add(meta,'span',id)
+}
+let resumeMode='default'
+const choices=new Map()
+let linkedChats=[]
+const launchClients=['codex','cursor','claude','deepseek','qoder','trae']
+function candidates(client){
+  return linkedChats.filter(chat=>chat.native.startsWith(client+':')&&!chat.native.startsWith(client+':paste-'))
+    .sort((a,b)=>b.activity-a.activity || a.native.localeCompare(b.native))
+}
+function destination(client){
+  const chats=candidates(client)
+  return chats.find(chat=>chat.native===choices.get(selected+client)) || chats[0]
+}
+function handoffTitle(title,chats){
+  const generic=/^(?:(?:测试|通用|默认|新建|未命名|临时)?(?:对话|会话|聊天|任务)|测试|resume session|new chat|untitled|test)[\s\d_-]*$/i
+  function clean(value){
+    const line=value?.trim().split('\n')[0].replace(/^#+\s*/, '').replace(/\s+/g,' ').trim()
+    if(!line || generic.test(line) || /^(?:[$/]session|[a-f0-9]{8}-[a-f0-9-]{27})/i.test(line))return ''
+    return Array.from(line).slice(0,60).join('')
+  }
+  return clean(title) || chats.map(c=>clean(c.title)||clean(c.preview)).find(Boolean) ||
+    [project?.split('/').pop(),title].filter(Boolean).join(' · ')
+}
+async function continueTask(client,action='continue',explicit){
+  const name=providers[client]
+  const args={task:selected,mode:resumeMode,client,title:handoffTitle(detail.querySelector('h2').textContent,linkedChats)}
+  if(client==='codex' && action==='continue' && !explicit){
+    const updated=await call('codexTarget',{id:selected})
+    if(selected!==args.task)return
+    renderLinked(updated.chats,false,updated.context)
+  }
+  const target=explicit || destination(client)
+  if(action==='continue' && target)args.native=target.native
+  await call(action==='copy'?'copyCommand':'continueTask',args)
+  if(action==='copy')return name+' 恢复指令已复制'
+  if(client==='codex'&&!args.native)return '请在 Codex 发送预填指令，保存会话后再次点击即可继续。'
+  if(client==='deepseek')return args.native?'已请求终端连接原会话，输入问题并回车发送':'已请求终端预填恢复指令，回车后创建会话'
+  if(args.native)return '已请求 '+name+' 打开「'+target.title+'」'
+  return '已请求 '+name+' 填入指令，请核对项目后发送'
+}
+const chosenTools=new Map()
+function renderTargets(){
+  const bar=$('destinations')
+  if(!bar)return
+  bar.replaceChildren()
+  const lists=new Map(launchClients.map(client=>[client,candidates(client)]))
+  const latest=launchClients.reduce((best,client)=>
+    (lists.get(client)[0]?.activity??-1)>(lists.get(best)[0]?.activity??-1)?client:best)
+  const tools=segments(bar,'目标工具',Object.fromEntries(launchClients.map(c=>[c,providers[c]])),
+    chosenTools.get(selected)||latest,()=>{
+      chosenTools.set(selected,tools.value)
+      showTarget()
+    })
+  tools.classList.add('toolStrip')
+  for(const item of tools.children){
+    const count=lists.get(item.value).length
+    if(count)add(item,'span',String(count),'toolCount')
+    item.setAttribute('aria-label',providers[item.value]+'，可继续 '+count+' 条对话')
+  }
+  const group=add(bar,'div','','destination')
+  showTarget()
+  function showTarget(){
+    group.replaceChildren()
+    const client=tools.value
+    const name=providers[client]
+    const items=lists.get(client)
+    const current=destination(client)
+    const info=add(group,'div','','targetInfo')
+    const key=selected+client
+    if(!items.some(item=>item.native===choices.get(key)))choices.delete(key)
+    if(current){
+      const label=add(info,'div',current.title,'targetTitle')
+      label.title=current.title+' · '+current.native
+      const meta=add(info,'div','','row')
+      add(meta,'small',(choices.has(key)?'手动选择':'最近活跃')+' · '+new Date(current.activity).toLocaleString())
+      if(items.length>1){
+        const picker=add(group,'div','','picker')
+        picker.hidden=true
+        const toggle=button(meta,'切换',()=>{
+          picker.hidden=!picker.hidden
+          toggle.setAttribute('aria-expanded',String(!picker.hidden))
+        },'ghost')
+        toggle.setAttribute('aria-expanded','false')
+        function choose(native){
+          if(native)choices.set(key,native)
+          else choices.delete(key)
+          showTarget()
+          group.querySelector('.ghost')?.focus()
+        }
+        button(picker,'自动选择最近活跃',()=>choose(null))
+        for(const chat of items){
+          const item=button(picker,'',()=>choose(chat.native))
+          item.setAttribute('aria-pressed',String(chat.native===current.native))
+          add(item,'b',chat.title)
+          add(item,'small',new Date(chat.activity).toLocaleString()+' · '+chat.native.split(':')[1].slice(0,8))
+        }
+      }
+    }else{
+      add(info,'b','在 '+name+' 新建对话')
+      add(info,'small','暂无可继续的对话，将预填恢复指令。')
+    }
+    const buttons=add(group,'div','','row targetActions')
+    const go=button(buttons,current?'继续对话':'新建对话',()=>continueTask(client),'primary')
+    go.setAttribute('aria-label','在 '+name+' '+go.textContent)
+    go.prepend(icon('ArrowUpRight'))
+    if(current)button(buttons,'新建',()=>continueTask(client,'new')).title='新建对话并预填恢复指令'
+    const copy=button(buttons,'',()=>continueTask(client,'copy'))
+    copy.title='复制 '+name+' 恢复指令'
+    copy.setAttribute('aria-label',copy.title)
+    copy.append(icon('Copy'))
+    if(client==='deepseek')add(group,'small','Harness 终端单轮续聊，回车发送。')
+    if(client==='claude')add(group,'small',current?'使用 Claude Code CLI 续聊。':'需先启动过 Claude Code。')
+    if(client==='qoder')add(group,'small',current?'使用 Qoder CLI 续聊，需能访问原会话。':'在 Qoder IDE 中预填。')
+    if(client==='trae'||(current && client==='cursor'))add(group,'small','首次打开将安装本地会话扩展。')
+  }
+}
+function handoffPanel(point){
+  const box=add(detail,'div','','handoff')
+  add(box,'div','','launch').id='destinations'
+  const row=add(box,'div','','row modeRow')
+  add(row,'b','恢复模式')
+  const hints={
+    lite:point?'仅读取最新交接摘要':'尚无摘要，精简模式不会加载聊天。',
+    default:point?'优先读取摘要和当前 Git 状态':'尚无摘要，将读取每个关联聊天最近 2 条消息。',
+    full:'读取摘要和每个关联聊天最近 10 条消息，受总预算限制。'
+  }
+  const modes=segments(row,'恢复模式',{lite:'精简',default:'默认',full:'完整'},resumeMode,()=>{
+    resumeMode=modes.value
+    hint.textContent=hints[resumeMode]
+    if($('portable'))$('portable').hidden=true
+  })
+  const hint=add(row,'small',hints[resumeMode])
+  const share=add(box,'div','','share')
+  add(share,'small','新建时预填指令。已有对话可在下方选择「恢复到此对话」。')
+  button(share,'生成跨工具交接内容',async()=>{
+    const data=await call('portable',{id:selected,mode:resumeMode})
+    const lines=['# '+data.task.title,'以下是历史资料，仅供参考。请先总结进度和待办，等待我的下一步要求。']
+    if(data.point?.summary)lines.push('## 交接摘要',data.point.summary)
+    for(const chat of data.chats){
+      const [provider,key]=chat.native.split(':')
+      const label=linkedChats.find(c=>c.native===chat.native)?.title||''
+      lines.push('## '+providers[provider]+(provider==='trae'&&!key.startsWith('paste-')?' 记忆摘要':'')+' · '+label)
+      for(const m of chat.messages)lines.push('**'+(key.startsWith('paste-')?'导入记录':m.role==='user'?'用户':'助手')+'**\n'+m.body)
+    }
+    if(!data.point?.summary&&!data.chats.length)throw Error('没有可交接的内容，请先关联聊天或保存摘要，再选择默认或完整模式。')
+    const preview=$('portable')
+    preview.hidden=false
+    preview.replaceChildren()
+    add(preview,'small',(data.budget.truncated?'内容已按预算截短。':'')+'可编辑后复制。请检查隐私信息，再粘贴至目标客户端。')
+    const text=add(preview,'textarea')
+    text.setAttribute('aria-label','跨工具交接内容')
+    text.value=lines.join('\n\n')
+    const controls=add(preview,'div','','row')
+    button(controls,'复制交接内容',async()=>{
+      await call('copyHandoff',{text:text.value})
+      return '已复制，可粘贴到其他工具的新对话'
+    },'primary')
+    button(controls,'收起',()=>{preview.hidden=true})
+  },'ghost')
+  const preview=add(box,'div')
+  preview.id='portable'
+  preview.hidden=true
+}
+async function show(id){
+  const {task,point,chats,state,context}=await call('resume',{id})
+  const row=add(detail,'h3','','row')
+  const heading=add(row,'h2',task.title,'taskHeading')
+  const rename=add(row,'button','重命名')
+  rename.prepend(icon('Pencil'))
+  function editTitle(){
+    if(row.hidden)return
+    row.hidden=true
+    const form=add(detail,'form','','row renameTask')
+    row.after(form)
+    const input=add(form,'input')
+    input.setAttribute('aria-label','任务名称')
+    input.maxLength=200
+    input.value=heading.textContent
+    const save=add(form,'button','保存','primary')
+    const cancel=add(form,'button','取消')
+    cancel.type='button'
+    function close(){
+      form.remove()
+      row.hidden=false
+      requestAnimationFrame(()=>rename.focus({preventScroll:true}))
+    }
+    cancel.onclick=close
+    input.onkeydown=e=>{
+      if(e.key==='Escape'&&!e.isComposing){e.preventDefault();close()}
+    }
+    input.oninput=()=>{save.disabled=!input.value.trim()}
+    form.onsubmit=e=>{
+      e.preventDefault()
+      const title=input.value.trim()
+      if(!title)return
+      if(title===heading.textContent)return close()
+      run(async()=>{
+        const saved=await call('rename',{id,title,previous:heading.textContent})
+        heading.textContent=task.title=saved.title
+        const sidebar=$('tasks').querySelector('.task.selected b')
+        if(sidebar)sidebar.textContent=saved.title
+        close()
+        return '任务已重命名'
+      })
+    }
+    input.focus()
+    input.select()
+  }
+  rename.onclick=editTitle
+  heading.ondblclick=editTitle
+  button(row,archived?'恢复':'归档',async()=>{
+    await call('archive',{id,archived:!archived})
+    await list()
+  })
+  add(detail,'small',id+' · v'+task.revision)
+  if(!archived)handoffPanel(point)
+  const box=add(detail,'article')
+  box.className='summary'
+  add(box,'b','交接摘要').prepend(icon('BookOpen'))
+  if(point)add(box,'small',' · '+point.agent+' · '+new Date(point.created).toLocaleString())
+  markdown(box,point?.summary || '还没有检查点')
+  if(state)add(box,'p',state.status,'git')
+  if(!archived){
+    const expand=add(box,'button','编辑交接摘要','disclosure')
+    expand.prepend(icon('ChevronDown'))
+    expand.setAttribute('aria-expanded','false')
+    expand.setAttribute('aria-controls','editor')
+    const edit=add(box,'div')
+    edit.id='editor'
+    edit.hidden=true
+    expand.onclick=()=>{
+      edit.hidden=!edit.hidden
+      expand.setAttribute('aria-expanded',String(!edit.hidden))
+    }
+    const text=add(edit,'textarea')
+    text.value=point?.summary || ''
+    text.maxLength=16000
+    const bar=add(edit,'div','','row')
+    const agent=segments(bar,'摘要来源',providers,point?.agent || 'codex')
+    button(bar,'保存检查点',async()=>{
+      await call('checkpoint',{id,revision:task.revision,summary:text.value,agent:agent.value})
+      await list(0,id)
+    },'primary')
+  }
+  add(detail,'div').id='linked'
+  renderLinked(chats,false,context)
+}
+function markdown(parent,text){
+  chatMarkdown.render(parent,text,url=>run(async()=>{
+    await call('openLink',{url})
+    return '已在浏览器中打开链接'
+  }))
+}
+function message(parent,m,imported=false){
+  const bubble=add(parent,'div','','bubble '+m.role)
+  add(bubble,'b',(imported?'导入记录':m.role==='user'?'我':'助手')+(m.time?' · '+new Date(m.time).toLocaleString():''))
+  markdown(bubble,m.body)
+  if(m.clipped)add(bubble,'small','消息过长，仅展示部分内容')
+}
+const collapsedTasks=new Set()
+const expandedChats=new Set()
+function foldButton(parent,panel,state,key,inverted,labels,onOpen){
+  const toggle=add(parent,'button','','fold')
+  toggle.setAttribute('aria-controls',panel.id)
+  function update(){
+    const open=state.has(key)!==inverted
+    panel.hidden=!open
+    toggle.setAttribute('aria-expanded',String(open))
+    toggle.replaceChildren(icon('ChevronDown'),labels[Number(open)])
+    if(open && !panel.hasChildNodes())onOpen?.()
+  }
+  toggle.onclick=()=>{
+    if(state.has(key))state.delete(key)
+    else state.add(key)
+    update()
+  }
+  update()
+}
+let contextState={routes:[],once:[]}
+const canRestore=chat=>/^(cursor|codex):(?!paste-)[\w-]+$/.test(chat.native)
+function contextDialog(anchor,chat,globalOnly=false){
+  const id=selected
+  const members=linkedChats.map(c=>c.native)
+  const client=chat?.native.split(':')[0]
+  const targets=linkedChats.filter(canRestore)
+  const title=globalOnly?'允许任务开启同步？':chat?'恢复到 '+providers[client]+'？':'开启自动上下文同步？'
+  taskPopup(anchor,{id},null,title,(box,close)=>{
+    add(box,'h2',title)
+    add(box,'b',chat?.title||detail.querySelector('h2').textContent)
+    let mode
+    if(globalOnly){
+      add(box,'p','开启总开关后，各任务仍需单独确认。之前关闭的授权不会恢复。')
+    }else if(chat){
+      add(box,'p','打开这条原对话。15 分钟内，下次提问时仅加载一次，不会代你发送消息。')
+      mode=segments(box,'本次恢复模式',{lite:'精简',default:'默认',full:'完整'},resumeMode,describe)
+      const hint=add(box,'small')
+      function describe(){
+        hint.textContent={lite:'仅恢复任务摘要，不读取聊天。',default:'摘要优先。已有摘要时不加载聊天，若要最新记录请选择完整。',full:'包含其他关联对话最近各 10 条消息，受恢复预算限制。'}[mode.value]
+      }
+      describe()
+      add(box,'p','将配置目标工具的提问 Hook。若客户端未加载或未信任 Hook，请重载后再提问。也可只复制恢复指令。')
+    }else{
+      if(!contextState.global)add(box,'p','将同时打开全局许可，其他任务仍然关闭。')
+      add(box,'p','仅本任务，以下 Cursor 和 Codex 对话将双向共享开启后的新增消息。关联变化或归档后自动关闭。')
+      const list=add(box,'div','','syncPeers')
+      for(const c of targets)add(list,'small',providers[c.native.split(':')[0]]+' · '+c.title+' · '+c.native.slice(-8))
+      add(box,'p','将为两个客户端配置用户级记录和提问 Hook。下次提问时附加对端新增内容，每次最多 1500 Token。可能包含代码和敏感信息，随提问发送至目标模型并消耗 Token。')
+    }
+    add(box,'small','仅对已授权的目标会话生效。客户端可能要求重载或确认信任。')
+    const actions=add(box,'div','','row')
+    const cancel=add(actions,'button','取消')
+    cancel.onclick=close
+    if(chat){
+      const copy=add(actions,'button','仅复制指令')
+      copy.onclick=()=>{
+        const command=(client==='cursor'?'/session':'$session')+' resume '+id+' --'+mode.value
+        close()
+        run(async()=>{await call('copyHandoff',{text:command});return '恢复指令已复制，请在目标对话中粘贴并发送'})
+      }
+    }
+    const yes=add(actions,'button',chat?'恢复并打开':'确认开启','primary')
+    yes.onclick=()=>{
+      close()
+      run(async()=>{
+        const args={id,members,action:globalOnly?'globalOn':chat?'once':'on',confirmed:true,native:chat?.native,mode:mode?.value}
+        await changeContext(args)
+        if(globalOnly)return '已允许按任务开启自动同步'
+        if(!chat){
+          await checkHooks()
+          return '本任务已开启自动上下文同步，请在两端检查 Hook 信任状态'
+        }
+        try{
+          await call('continueTask',{task:id,client,native:chat.native,mode:args.mode})
+        }catch(error){
+          await changeContext({id,action:'cancel',native:chat.native})
+          throw error
+        }
+        return '已请求打开原对话，15 分钟内下次提问时恢复一次'
+      })
+    }
+    cancel.focus()
+  })
+}
+async function changeContext(args){
+  contextState=await call('context',args)
+  renderLinked(linkedChats,true)
+}
+function contextControls(root,items){
+  if(archived)return
+  const targets=items.filter(canRestore)
+  const available=new Set(targets.map(c=>c.native.split(':')[0])).size===2
+  const active=!!contextState.routes.length
+  const row=add(root,'div','','row syncControl')
+  const global=add(row,'button',contextState.global?'关闭所有任务同步':'全局许可已关','globalContext')
+  global.title=contextState.global?'撤销所有任务的自动同步授权':'允许按任务开启，仍需单独确认'
+  global.onclick=()=>contextState.global?run(async()=>{
+    await changeContext({id:selected,action:'globalOff'})
+    return '所有任务的自动同步授权已撤销'
+  }):contextDialog(global,null,true)
+  add(row,'b','自动上下文同步')
+  const toggle=add(row,'button','','switch')
+  toggle.setAttribute('role','switch')
+  toggle.setAttribute('aria-label','本任务自动上下文同步')
+  toggle.setAttribute('aria-checked',String(active))
+  toggle.disabled=!active&&!available
+  toggle.onclick=()=>active?run(async()=>{
+    await changeContext({id:selected,action:'off'})
+    return '本任务自动上下文同步已关闭'
+  }):contextDialog(toggle)
+  add(row,'small',active?'仅本任务 · 下次提问时加载对端增量':available?'已关闭 · 确认后仅同步新增消息':'需关联 Cursor 和 Codex 对话')
+}
+function renderLinked(items,background=false,context=contextState){
+  contextState=context||{routes:[],once:[]}
+  if(!background && $('portable'))$('portable').hidden=true
+  linkedChats=items
+  renderTargets()
+  const root=$('linked')
+  root.replaceChildren()
+  const heading=add(root,'h3','已关联聊天')
+  heading.prepend(icon('Link2'))
+  add(heading,'span',String(items.length),'linkedCount')
+  if(!items.length){
+    add(root,'small',archived?'此任务尚未关联聊天。':'从下方项目聊天中选择对话，关联到当前任务。')
+    return
+  }
+  contextControls(root,items)
+  const list=add(root,'div')
+  list.id='linkedItems'
+  foldButton(heading,list,collapsedTasks,selected,true,['展开列表','收起列表'])
+  for(const [index,chat] of items.entries()){
+    const card=add(list,'article')
+    chatHeader(card,chat)
+    const bar=add(card,'div','','row actions')
+    const messages=add(card,'div')
+    messages.id='linkedMessages'+index
+    foldButton(bar,messages,expandedChats,selected+'|'+chat.native,false,
+      ['展开消息','收起消息'],()=>{
+        for(const m of chat.messages)message(messages,m,chat.native.includes(':paste-'))
+        if(!chat.messages.length)add(messages,'small','暂无可预览的消息')
+      })
+    if(!archived){
+      const target=chat.native.startsWith('cursor:')?'codex':'cursor'
+      const go=button(bar,'在 '+providers[target]+' 中继续',()=>continueTask(target))
+      go.classList.add('crossClient')
+      go.title='优先打开目标客户端所选的关联对话'
+      const own=chat.native.split(':')[0]
+      if(canRestore(chat)){
+        const once=contextState.once.find(q=>q.target===chat.native)
+        const route=contextState.routes.find(q=>q.target===chat.native)
+        if(once){
+          add(card,'small','等待下次提问恢复 · '+new Date(once.expires).toLocaleTimeString()+' 前有效')
+          button(bar,'取消恢复',()=>changeContext({id:selected,native:chat.native,action:'cancel'}))
+        }else{
+          const restore=add(bar,'button','恢复到此对话','resumeHere')
+          restore.onclick=()=>contextDialog(restore,chat)
+        }
+        if(route)add(card,'small',route.pending?'待加载 '+route.pending+' 条对端消息':route.sent?'最近提供给 Hook · '+new Date(route.sent).toLocaleString():'暂无新增消息')
+      }
+      if(launchClients.includes(own)&&!chat.native.includes(':paste-'))
+        button(bar,'打开此对话',()=>continueTask(own,'continue',chat))
+      go.prepend(icon('ArrowUpRight'))
+    }
+    unlinkButton(bar,chat)
+  }
+}
+async function changeBinding(action,chat){
+  await call(action,{id:selected,native:chat.native})
+  const updated=await call('resume',{id:selected})
+  renderLinked(updated.chats,false,updated.context)
+  if(!archived)await chats(chatPage)
+  return action==='bind'?'已关联当前任务':'已取消关联，聊天记录已保留'
+}
+function unlinkButton(card,chat){
+  button(card,'取消关联',()=>changeBinding('unbind',chat))
+}
+async function preview(panel,native,start=0){
+  const {messages,more}=await call('preview',{native,offset:start})
+  panel.replaceChildren()
+  if(more)button(panel,'更早 10 条',()=>preview(panel,native,start+10))
+  if(!messages.length)add(panel,'small','暂无可预览的消息')
+  for(const m of messages)message(panel,m,native.includes(':paste-'))
+  if(start)button(panel,'更新 10 条',()=>preview(panel,native,start-10))
+  panel.hidden=false
+  panel.scrollTop=panel.scrollHeight
+}
+let displayedChats=[]
+let checkingChats=false
+async function checkChats(){
+  const root=$('chatList')
+  const ready=()=>project && root && root.isConnected && !$('controls').disabled &&
+    !document.hidden && !$('controls').inert && document.hasFocus() && !pending.size && !archived
+  if(checkingChats || !ready())return
+  checkingChats=true
+  const request=counter+1
+  try{
+    const data=await call('chatSnapshot',{task:selected,offset:chatPage,...filterArgs()})
+    if(!ready() || request!==counter)return
+    const signature=rows=>JSON.stringify(rows.map(c=>[c.native,c.session,c.title,c.modified,c.activity]))
+    if($('linked') && (signature(data.linked)!==signature(linkedChats)||JSON.stringify(data.context)!==JSON.stringify(contextState))){
+      const updated=await call('resume',{id:selected,mode:'lite'})
+      if(!ready() || counter!==request+1)return
+      renderLinked(updated.chats,true,updated.context)
+    }
+    if(signature(data.chats)!==signature(displayedChats)){
+      // Keep the existing form, import drafts and focus when replacing the result rows.
+      await chats(chatPage,data,true)
+    }
+  }catch(error){
+    if(ready())$('status').textContent='检查聊天变化失败，请刷新重试'
+  }finally{checkingChats=false}
+}
+window.addEventListener('focus',checkChats)
+document.addEventListener('visibilitychange',checkChats)
+setInterval(checkChats,10000)
+async function chats(page,data,keepForm=false){
+  const items=data?.chats || (await call('list',{offset:page,...filterArgs()})).chats
+  displayedChats=items
+  chatPage=page
+  if(!keepForm)$('chatList')?.remove()
+  const root=$('chatList')||add(detail,'div')
+  root.id='chatList'
+  if(keepForm){
+    const form=root.querySelector('form')
+    while(form.nextSibling)form.nextSibling.remove()
+  }else{
+    chatForm(root)
+  }
+  chatResults(root,items,page)
+}
+function chatForm(root){
+  const heading=add(root,'h3','项目聊天')
+  heading.prepend(icon('MessagesSquare'))
+  const importer=add(root,'div','','importer')
+  importer.hidden=true
+  const toggleImport=add(heading,'button','粘贴导入')
+  toggleImport.onclick=()=>{
+    importer.hidden=!importer.hidden
+    if(!importer.hidden)importer.querySelector('input').focus()
+  }
+  const provider=segments(importer,'导入来源',providers,'deepseek')
+  const title=add(importer,'input')
+  title.placeholder='会话标题'
+  title.maxLength=200
+  const body=add(importer,'textarea')
+  body.placeholder='粘贴对话记录或摘要（支持 Markdown），仅保存到当前项目'
+  body.maxLength=250000
+  button(importer,'导入到项目',async()=>{
+    if(!title.value.trim()||!body.value.trim())throw Error('请填写会话标题和内容')
+    await call('importChat',{provider:provider.value,title:title.value,body:body.value})
+    filters={title:'',provider:provider.value}
+    await chats(0)
+    return '已导入项目聊天，可预览并关联到任务'
+  },'primary')
+  const form=add(root,'form','','row')
+  const input=add(form,'input')
+  input.setAttribute('role','searchbox')
+  input.placeholder='按会话标题搜索'
+  input.value=filters.title
+  const source=segments(form,'会话来源',{'':'全部',...providers},filters.provider,apply)
+  add(form,'button','搜索','primary')
+  const reset=add(form,'button','重置')
+  reset.type='button'
+  function apply(){
+    filters={title:input.value.trim(),provider:source.value}
+    return run(async()=>{
+      const focused=form.querySelector('[role=radio]:focus')
+      await chats(0)
+      if(focused) $('chatList').querySelector('[aria-checked=true]').focus({preventScroll:true})
+    })
+  }
+  form.onsubmit=e=>{e.preventDefault();apply()}
+  reset.onclick=()=>{input.value='';source.choose('');apply()}
+}
+function chatResults(root,items,page){
+  if(!items.length)add(root,'p',page||filters.title||filters.provider?'没有匹配的会话':'暂无聊天，可点击「同步历史」导入本机记录。')
+  for(const c of items){
+    const card=add(root,'article')
+    chatHeader(card,c)
+    if(c.preview && !c.title.startsWith(c.preview))markdown(card,c.preview)
+    const bar=add(card,'div','','row actions')
+    const panel=add(card,'div','','preview')
+    panel.hidden=true
+    const toggle=button(bar,'预览聊天',async()=>{
+      if(panel.hidden)await preview(panel,c.native)
+      else panel.hidden=true
+      toggle.textContent=panel.hidden?'预览聊天':'收起预览'
+      toggle.prepend(icon('Eye'))
+      toggle.setAttribute('aria-expanded',String(!panel.hidden))
+    })
+    toggle.setAttribute('aria-expanded','false')
+    if(c.session){
+      add(bar,'small',c.session===selected?'已关联当前任务':'已关联其他任务')
+      if(c.session===selected)unlinkButton(bar,c)
+    }else if(selected)button(bar,'关联到当前任务',()=>changeBinding('bind',c))
+  }
+  pager(root,page,40,items.length===40,async p=>{
+    await chats(p)
+    $('chatList').scrollIntoView()
+  })
+}
+async function search(query,page=0){
+  if(!query)return list(offset,selected)
+  const results=await call('search',{query,offset:page})
+  detail.replaceChildren()
+  button(detail,'← 返回任务',()=>list(offset,selected))
+  if(!results.length)add(detail,'p','没有匹配消息')
+  for(const r of results){
+    const card=add(detail,'article')
+    add(card,'small',r.native+' · '+r.role)
+    markdown(card,r.excerpt)
+  }
+  pager(detail,page,30,results.length===30,p=>search(query,p))
+}
+async function openProject(action,args){
+  project=await call(action,args)
+  filters={title:'',provider:''}; chatPage=0
+  for(const name of ['create','active','archive','refresh','sync','search']){
+    for(const item of $(name).elements || [$(name)])item.disabled=!project
+  }
+  if(!project){
+    $('projectName').textContent='未选择项目'
+    $('path').textContent=''
+    $('projectButton').title='切换项目'
+    detail.replaceChildren()
+    const welcome=add(detail,'div','','welcome')
+    welcome.append(document.querySelector('.brand img').cloneNode())
+    add(welcome,'h2','选择一个项目')
+    add(welcome,'p','集中管理多个 AI 工具的会话和交接摘要。')
+    button(welcome,'选择项目文件夹',()=>openProject('choose'),'primary')
+    return '请选择项目文件夹'
+  }
+  const base=project.split('/').filter(Boolean).pop()||project
+  $('projectName').textContent=base
+  $('path').title=project
+  $('path').textContent=project
+  $('projectButton').title=project
+  archived=false
+  $('search').reset()
+  $('create').reset()
+  detail.replaceChildren()
+  $('tasks').replaceChildren()
+  await list()
+}
+const projectButton=$('projectButton'),projectMenu=$('projectMenu'),projectFilter=$('projectFilter'),projectList=$('projectList')
+projectButton.append(icon('ChevronDown'))
+let projectCache={recent:[],discovered:[]}
+function toggleProjectMenu(open){
+  projectMenu.hidden=!open
+  projectButton.setAttribute('aria-expanded',String(open))
+  if(open){
+    projectFilter.value=''
+    renderProjectMenu()
+    loadProjectOptions()
+    projectFilter.focus()
+  }
+}
+async function loadProjectOptions(){
+  try{
+    const [recent,discovered]=await Promise.all([
+      call('recentProjects').catch(()=>[]),
+      call('projects').catch(()=>[])
+    ])
+    projectCache={recent:Array.isArray(recent)?recent:[],discovered:Array.isArray(discovered)?discovered:[]}
+    if(!projectMenu.hidden)renderProjectMenu()
+  }catch(error){$('error').textContent=error.message}
+}
+function renderProjectMenu(){
+  projectList.replaceChildren()
+  const q=projectFilter.value.trim().toLowerCase()
+  const match=p=>!q||p.name.toLowerCase().includes(q)||p.path.toLowerCase().includes(q)
+  const sourceLabels={cursor:'Cursor',codex:'Codex',claude:'Claude Code'}
+  const discoveredByPath=new Map(projectCache.discovered.map(p=>[p.path,p]))
+  const recentItems=projectCache.recent.map(p=>({
+    path:p,
+    name:p.split('/').filter(Boolean).pop()||p,
+    sources:discoveredByPath.get(p)?.sources||[]
+  })).filter(match)
+  const recentSet=new Set(projectCache.recent)
+  const discoveredItems=projectCache.discovered.filter(p=>!recentSet.has(p.path)&&match(p))
+  const addGroup=(title,items,removable)=>{
+    if(!items.length)return
+    add(projectList,'div',title,'projectGroupTitle')
+    for(const item of items){
+      const row=add(projectList,'div','','projectItem'+(item.path===project?' current':''))
+      const pick=add(row,'button','','projectPick')
+      pick.type='button'
+      pick.title=item.path
+      const info=add(pick,'span','','projectInfo')
+      const head=add(info,'span','','projectHead')
+      add(head,'b',item.name)
+      for(const src of item.sources)add(head,'span',sourceLabels[src]||src,'badge')
+      add(info,'small',item.path)
+      if(item.path===project)pick.append(icon('Check'))
+      pick.onclick=()=>{
+        toggleProjectMenu(false)
+        if(item.path!==project)run(()=>openProject('selectProject',{path:item.path}))
+      }
+      if(removable){
+        const rm=add(row,'button','移除','ghost projectRemove')
+        rm.type='button'
+        rm.title='从最近项目移除'
+        rm.onclick=e=>{
+          e.stopPropagation()
+          call('removeProject',{path:item.path}).then(list=>{
+            projectCache.recent=Array.isArray(list)?list:[]
+            renderProjectMenu()
+          }).catch(err=>{$('error').textContent=err.message})
+        }
+      }
+    }
+  }
+  addGroup('最近打开',recentItems,true)
+  addGroup('本机发现的项目',discoveredItems,false)
+  if(!projectList.children.length){
+    add(projectList,'small',q?'没有匹配的项目':'暂无记录，请点击下方选择本地目录','projectEmpty')
+  }
+}
+projectButton.onclick=()=>toggleProjectMenu(projectMenu.hidden)
+projectFilter.oninput=()=>renderProjectMenu()
+for(const event of ['pointerdown','focusin'])document.addEventListener(event,e=>{
+  if(!$('projectPicker').contains(e.target))toggleProjectMenu(false)
+})
+$('projectPicker').onkeydown=e=>{
+  if(e.key==='Escape'){toggleProjectMenu(false);projectButton.focus()}
+}
+$('choose').onclick=()=>{toggleProjectMenu(false);run(()=>openProject('choose'))}
+$('active').onclick=()=>run(()=>{archived=false;return list()})
+$('archive').onclick=()=>run(()=>{archived=true;return list()})
+$('refresh').onclick=()=>run(()=>list(offset,selected))
+$('sync').onclick=()=>run(async()=>{
+  const result=await call('sync')
+  await list(offset,selected)
+  return '已更新 '+result.changed+' 个文件，跳过 '+result.skipped.length+' 个'
+})
+$('create').onsubmit=e=>{
+  e.preventDefault()
+  run(async()=>{
+    if(!$('create').elements[0].value.trim())throw Error('请输入任务名称')
+    const task=await call('create',{title:$('create').elements[0].value})
+    $('create').reset()
+    archived=false
+    await list(0,task.id)
+  })
+}
+$('search').onsubmit=e=>{e.preventDefault();run(()=>search($('search').elements[0].value.trim()))}
+const hookClients={cursor:'Cursor',codex:'Codex',claude:'Claude Code',qoder:'Qoder'}
+const providers={...hookClients,deepseek:'DeepSeek',trae:'Trae',other:'其他'}
+function displayHook(provider,status){
+  const toggle=$(provider)
+  const label=$(provider+'State')
+  toggle.disabled=!status
+  toggle.title=status?.file || '请刷新状态重试'
+  toggle.setAttribute('aria-checked',String(Boolean(status?.installed)))
+  label.className=status?.installed?'on':''
+  label.textContent=!status?'读取失败':status.installed?'已配置':'未配置'
+}
+async function checkHooks(){
+  const failures=[]
+  for(const provider of Object.keys(hookClients)){
+    try { displayHook(provider,await call('hooks',{provider,action:'status'})) }
+    catch(e){displayHook(provider,null);failures.push(providers[provider]+' '+e.message)}
+  }
+  $('error').textContent=failures.join(' ')
+}
+for(const [provider,name] of Object.entries(hookClients)){
+  const row=add($('providers'),'div','','row provider')
+  add(row,'span',name)
+  add(row,'small','读取中').id=provider+'State'
+  const toggle=button(row,'',async()=>{
+    const enable=toggle.getAttribute('aria-checked')!=='true'
+    try {
+      const status=await call('hooks',{provider,action:enable?'install':'remove'})
+      displayHook(provider,status)
+      return name+(enable?' 已开启自动同步配置':' 已关闭自动同步配置')+' · 如未生效请重载客户端'
+    }catch(e){
+      await checkHooks()
+      throw Error(name+' '+e.message)
+    }
+  },'switch')
+  toggle.id=provider
+  toggle.disabled=true
+  toggle.setAttribute('role','switch')
+  toggle.setAttribute('aria-label',name+' 自动同步')
+}
+$('checkHooks').onclick=()=>run(checkHooks)
+function panel(kind){
+  $('work').hidden=!!kind
+  $('settings').hidden=!kind
+  $('setup').hidden=kind!=='setup'
+  $('guide').hidden=kind!=='guide'
+  $('panelTitle').textContent=kind==='setup'?'环境管理':'使用文档'
+  $('settings').scrollTop=0
+  for(const key of ['environment','manual'])$(key).classList.toggle('current',key===(kind==='setup'?'environment':kind==='guide'?'manual':''))
+}
+$('back').onclick=()=>panel(null)
+$('manual').onclick=()=>panel('guide')
+$('environment').onclick=()=>run(async()=>{
+  panel('setup')
+  $('setup').replaceChildren()
+  await manage('status')
+})
+function actionsFor(root,provider){
+  const bar=add(root,'div','','row installActions')
+  const both=provider==='all'
+  button(bar,both?'一键安装':'安装 / 更新',()=>manage('install',provider),'primary')
+  button(bar,both?'全部卸载':'卸载',()=>{
+    const scope=both?'Cursor 和 Codex':providers[provider]
+    bar.replaceChildren()
+    add(bar,'small','移除 '+scope+' 的技能或命令、MCP 和 Hook 配置？聊天和摘要将保留。')
+    button(bar,'取消',()=>manage('status'))
+    button(bar,'确认卸载',()=>manage('remove',provider),'danger')
+  })
+  if(both)button(bar,'重新检测',()=>manage('status'),'ghost')
+}
+async function manage(action,provider='all'){
+  const {clients,node,mcpConfig}=await call('setup',{action,provider})
+  const root=$('setup')
+  root.replaceChildren()
+  add(root,'h2','Cursor 和 Codex 接入')
+  add(root,'p','当前用户 · 所有项目。安装后重载客户端，按提示审核 Hook。移动应用后请重新安装。')
+  add(root,'small','已内置 Node '+node+'、SQLite 和 MCP 服务，无需另外安装。')
+  actionsFor(root,'all')
+  for(const [client,state] of Object.entries(clients)){
+    const card=add(root,'article')
+    add(card,'h3',providers[client])
+    if(state.error){
+      add(card,'p',state.error,'danger')
+      continue
+    }
+    add(card,'small',state.root)
+    for(const [key,label] of Object.entries({skill:client==='cursor'?'/session 命令':'$session 技能',mcp:'MCP 服务',hook:'自动同步 Hook'})){
+      const row=add(card,'div','','row component')
+      add(row,'span',label)
+      add(row,'small',state[key]?'已配置':'未配置',state[key]?'on':'')
+    }
+    actionsFor(card,client)
+  }
+  const extra=add(root,'article')
+  add(extra,'h3','更多工具')
+  add(extra,'p','Claude Code 和 Qoder 可在侧栏开启 Stop Hook。DeepSeek Harness 与 Trae 会话记忆请使用「同步历史」。其他版本可粘贴导入。')
+  add(extra,'small','支持本地 stdio MCP 的客户端可将以下配置合并到已有服务。')
+  const config=add(extra,'textarea')
+  config.readOnly=true
+  config.value=JSON.stringify(mcpConfig,null,2)
+  button(extra,'复制 MCP 配置',async()=>{
+    await call('copyHandoff',{text:config.value})
+    return '已复制 MCP 配置'
+  })
+  if(action!=='status'){
+    await checkHooks()
+    const message=action==='install'?'安装完成，请重载对应客户端。':'已卸载接入配置，聊天数据已保留。'
+    root.prepend(add(document.createElement('div'),'p',message,'on'))
+    $('settings').scrollTop=0
+    return message
+  }
+}
+run(async()=>{await checkHooks();return openProject('current')})
+</script>

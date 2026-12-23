@@ -1,0 +1,11 @@
+{
+  "name": "session-hub",
+  "publisher": "local-ai-session-hub",
+  "displayName": "AI Session Hub — Open Chat",
+  "description": "Open a local Cursor conversation by ID in its project.",
+  "version": "1.0.0",
+  "engines": {"vscode": "^1.85.0"},
+  "activationEvents": ["onUri"],
+  "extensionKind": ["ui"],
+  "main": "./index.js"
+}

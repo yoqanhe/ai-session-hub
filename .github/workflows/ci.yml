@@ -1,0 +1,25 @@
+name: Test and package
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+      - run: npm run privacy
+      - run: npm ci
+      - run: npm test
+      - run: npm run desktop
+      - run: bash desktop/smoke.sh
+      - run: npm run demo && npm run privacy -- dist/demo.html
+      - run: npm run package:mac

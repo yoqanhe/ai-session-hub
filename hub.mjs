@@ -1,0 +1,467 @@
+import {schema,contextStatus,configureContext,promptContext} from './context.mjs'
+import {clients} from './providers.mjs'
+import { chatList } from './chats.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { z } from 'zod'
+import { sync } from './history.mjs'
+
+process.umask(0o077)
+const root = process.env.HUB_HOME || join(homedir(), '.ai-session-hub')
+
+function dbFile(workspace){return join(root,createHash("sha256").update(workspace).digest("hex")+".db")}
+function open(workspace) {
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(dbFile(workspace))
+  db.exec(`
+    PRAGMA busy_timeout=5000;
+    PRAGMA foreign_keys=ON;
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS sources(file TEXT PRIMARY KEY, native TEXT, stamp TEXT, modified REAL);
+    CREATE TABLE IF NOT EXISTS chat_titles(file TEXT PRIMARY KEY REFERENCES sources(file) ON DELETE CASCADE,title TEXT);
+    CREATE TABLE IF NOT EXISTS messages(file TEXT REFERENCES sources ON DELETE CASCADE,
+      seq INTEGER, role TEXT, body TEXT, time INTEGER, PRIMARY KEY(file,seq));
+    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT, revision INTEGER DEFAULT 0,
+      updated INTEGER, archived INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS bindings(native TEXT PRIMARY KEY, session TEXT REFERENCES sessions);
+    CREATE TABLE IF NOT EXISTS manual_unlinks(native TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS points(session TEXT REFERENCES sessions, revision INTEGER,
+      agent TEXT, summary TEXT, state TEXT, created INTEGER, PRIMARY KEY(session,revision));
+  `)
+  schema(db)
+  // One connection per request. Check each path once, even for long transcripts.
+  // Missing files are hidden, never purged (moves and unavailable volumes can be temporary).
+  const visibility = new Map()
+  db.function('source_visible', file => {
+    if (!file.startsWith('/')) return 1 // pasted chats have no backing file
+    if (!visibility.has(file)) {
+      try {
+        visibility.set(file,Number(statSync(file).isFile()))
+      } catch (error) {
+        visibility.set(file,Number(!['ENOENT','ENOTDIR'].includes(error.code)))
+      }
+    }
+    return visibility.get(file)
+  })
+  db.exec('CREATE TEMP VIEW visible_sources AS SELECT * FROM sources WHERE source_visible(file)')
+  return db
+}
+
+function git(workspace) {
+  function run(...args) {
+    return execFileSync('git', args, {
+      cwd: workspace,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trimEnd()
+  }
+  try {
+    const status = run('status', '--short', '--branch')
+    let head = null
+    try {
+      head = run('rev-parse', 'HEAD')
+    } catch {}
+    return { head, status: status.slice(0, 4000) }
+  } catch {
+    return null
+  }
+}
+
+const field = z.string().trim().min(1)
+const id = field
+const revision = z.number().int().nonnegative()
+const actions = {
+  sync: ['Index supported local client messages for this workspace', {}],
+  list: [
+    'List shared tasks and recently indexed native chats',
+    {
+      archived: z.boolean().default(false),
+      title: z.string().optional(),
+      provider: z.enum(clients).optional(),
+      offset: z.number().int().nonnegative().default(0),
+    },
+  ],
+  search: [
+    'Search local messages by literal keyword, optionally within a task',
+    {
+      query: field,
+      id: id.optional(),
+      offset: z.number().int().nonnegative().default(0),
+    },
+  ],
+  create: ['Create a shared task', { title: field.max(200) }],
+  bind: ['Link an indexed native chat to a shared task', { id, native: field }],
+  resume: [
+    'Restore a task. lite: summary only. default: summary and Git, recent fallback without summary. full: include recent history. Shared output token cap.',
+    {
+      id: id.optional(),
+      mode: z.enum(['lite','default','full']).default('default'),
+      budget: z.number().int().min(256).optional(),
+    },
+  ],
+  checkpoint: [
+    'Save a complete handoff snapshot at the expected revision',
+    {
+      id,
+      revision,
+      agent: z.enum(clients),
+      summary: field.max(16000),
+    },
+  ],
+  archive: [
+    'Archive or restore a task',
+    { id, archived: z.boolean().default(true) },
+  ],
+}
+
+async function execute(name, args, cached = false) {
+  const workspace = realpathSync(args.workspace)
+  const db = open(workspace)
+  try {
+    let { id, native, revision } = args
+    if (name === 'resume' && !id) {
+      const active = db.prepare('SELECT id FROM sessions WHERE archived=0 LIMIT 2').all()
+      if (active.length !== 1) throw Error('Specify a task ID using session_list')
+      id = active[0].id
+    }
+    if (!cached && ['sync', 'list', 'search', 'bind'].includes(name)) {
+      const result = await sync(db, workspace)
+      if (name === 'sync') return result
+    }
+    if (name === 'preview') {
+      const messages = db.prepare(`
+        SELECT role,substr(body,1,4000) AS body,length(body)>4000 AS clipped,time
+        FROM messages JOIN visible_sources USING(file) WHERE native=?
+        ORDER BY modified DESC,file,seq DESC LIMIT 11 OFFSET ?
+      `).all(native,args.offset)
+      return { messages: messages.slice(0,10).reverse(), more: messages.length > 10 }
+    }
+    if(name==='importChat'){
+      const hash=createHash('sha256').update(JSON.stringify([args.provider,args.title,args.body])).digest('hex')
+      const file='paste:'+hash
+      const native=args.provider+':paste-'+hash.slice(0,24)
+      db.exec('BEGIN IMMEDIATE')
+      try{
+        db.prepare('INSERT OR IGNORE INTO sources VALUES(?,?,?,?)').run(file,native,hash,Date.now())
+        db.prepare('INSERT OR IGNORE INTO chat_titles VALUES(?,?)').run(file,args.title)
+        db.prepare('INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?)').run(file,0,'user',args.body,Date.now())
+        db.exec('COMMIT')
+        return {native}
+      }catch(error){db.exec('ROLLBACK');throw error}
+    }
+    if (name === 'create') {
+      const task = { id: randomUUID(), title: args.title, revision: 0 }
+      db.prepare('INSERT INTO sessions(id,title,updated) VALUES(?,?,?)').run(
+        task.id,
+        task.title,
+        Date.now(),
+      )
+      return task
+    }
+    if (name === 'chatSnapshot') return {
+      chats: chatList(db,args),
+      context:args.task?contextStatus(db,args.task):null,
+      linked: args.task ? chatList(db,{id:args.task}) : []
+    }
+    if (name === 'list')
+      return {
+        sessions: db
+          .prepare(
+            'SELECT * FROM sessions WHERE archived=? ORDER BY updated DESC LIMIT 40 OFFSET ?',
+          )
+          .all(Number(args.archived), args.offset),
+        chats: chatList(db, args),
+      }
+    if (name === 'search')
+      return db
+        .prepare(
+          `SELECT DISTINCT native,session,time,role,
+      substr(body,max(1,instr(lower(body),lower(?))-80),320) AS excerpt
+      FROM messages JOIN visible_sources USING(file) LEFT JOIN bindings USING(native)
+      WHERE instr(lower(body),lower(?)) AND (? IS NULL OR session=?)
+      ORDER BY coalesce(time,modified) DESC LIMIT 30 OFFSET ?`,
+        )
+        .all(args.query, args.query, id ?? null, id ?? null, args.offset)
+    const task = db.prepare('SELECT * FROM sessions WHERE id=?').get(id)
+    if (!task) throw Error('Unknown task in this workspace')
+    if (name === 'delete') {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const current = db.prepare('SELECT title,revision,archived FROM sessions WHERE id=?').get(id)
+        if (!current || current.title !== args.title || current.revision !== revision ||
+            Boolean(current.archived) !== args.archived)
+          throw Error('任务已变化，请刷新后重新确认删除')
+        db.prepare('DELETE FROM bindings WHERE session=?').run(id)
+        db.prepare('DELETE FROM points WHERE session=?').run(id)
+        db.prepare('DELETE FROM sessions WHERE id=?').run(id)
+        db.exec('COMMIT')
+        return {id}
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    }
+    if (name === 'rename') {
+      const result = db.prepare('UPDATE sessions SET title=? WHERE id=? AND title=?')
+        .run(args.title,id,args.previous)
+      if (!result.changes) throw Error('任务名称已修改，请刷新后重试')
+      return {id,title:args.title}
+    }
+    if (name === 'archive') {
+      db.prepare('UPDATE sessions SET archived=? WHERE id=?').run(
+        Number(args.archived),
+        id,
+      )
+      return { id, archived: args.archived }
+    }
+    if (name === 'unbind') {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const removed = db.prepare('DELETE FROM bindings WHERE session=? AND native=?').run(id,native)
+        if (!removed.changes) throw Error('关联已变化，请刷新后重试')
+        db.prepare('INSERT OR IGNORE INTO manual_unlinks VALUES(?)').run(native)
+        db.exec('COMMIT')
+      } catch(error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      return { id, native }
+    }
+    if (name === 'bind') {
+      if (!db.prepare('SELECT 1 FROM visible_sources WHERE native=?').get(native))
+        throw Error('Native chat not indexed')
+      db.prepare('INSERT OR IGNORE INTO bindings VALUES(?,?)').run(native, id)
+      if (
+        db.prepare('SELECT session FROM bindings WHERE native=?').get(native)
+          .session !== id
+      )
+        throw Error('Chat already linked to a different task')
+      return { id, native }
+    }
+    if(name==='context'){
+      if(['once','on'].includes(args.action)){
+        if(!args.confirmed)throw Error('请先确认')
+        for(const {native} of db.prepare('SELECT native FROM bindings WHERE session=?').all(id))
+          if(/^(cursor|codex):(?!paste-)/.test(native))await sync(db,workspace,native)
+      }
+      return configureContext(db,args)
+    }
+    if(name==='codexTarget')await sync(db,workspace,null,id)
+    const state = args.mode === 'lite' ? null : git(workspace)
+    if (name === 'checkpoint') {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const now = Date.now()
+        const update = db.prepare(
+          'UPDATE sessions SET revision=revision+1,updated=? WHERE id=? AND revision=? AND archived=0',
+        )
+        if (!update.run(now, id, revision).changes)
+          throw Error('Stale revision or archived task. Resume before saving.')
+        db.prepare('INSERT INTO points VALUES(?,?,?,?,?,?)').run(
+          id,
+          revision + 1,
+          args.agent,
+          args.summary,
+          JSON.stringify(state),
+          now,
+        )
+        db.exec('COMMIT')
+        return { id, revision: revision + 1 }
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    }
+    const point = db
+      .prepare('SELECT * FROM points WHERE session=? AND revision=?')
+      .get(id, task.revision)
+    if (point) point.state = JSON.parse(point.state)
+    // The local desktop editor needs lossless text to avoid saving a clipped draft.
+    if (!cached || name==='portable') {
+      const { restore } = await import('./resume.mjs')
+      const cap = z.coerce.number().int().min(256).parse(process.env.HUB_TOKEN_BUDGET ?? 4096)
+      const limit = Math.min(cap, args.budget ?? cap)
+      const full = args.mode === 'full'
+      let history
+      if (full || (!point && args.mode === 'default')) {
+        if(!cached)await sync(db, workspace)
+        // Round-robin across chats, newest message from each chat first.
+        const size = full ? 1200 : 400
+        history = db.prepare(`
+          WITH ranked AS (
+            SELECT native, role, substr(body,1,?) AS body, length(body)>? AS clipped,
+              time, modified, row_number() OVER (
+                PARTITION BY native ORDER BY modified DESC, file, seq DESC
+              ) AS n
+            FROM bindings JOIN visible_sources USING(native) JOIN messages USING(file)
+            WHERE session=? AND native<>?
+          )
+          SELECT * FROM ranked WHERE n<=? ORDER BY n,modified DESC,native
+        `).iterate(size, size, id, args.exclude??'', full ? 10 : 2)
+      }
+      return restore({ workspace, task, point, state, mode:args.mode, limit, history })
+    }
+    const chats = chatList(db, { id })
+    const recent =
+      db.prepare(`SELECT role,substr(body,1,1200) AS body,time FROM messages JOIN visible_sources USING(file)
+      WHERE native=? ORDER BY modified DESC,seq DESC LIMIT 5`)
+    return {
+      workspace,
+      task,
+      point,
+      state,
+      context:contextStatus(db,id),
+      chats: chats.map((c) => ({
+        ...c,
+        messages: recent.all(c.native).reverse(),
+      })),
+    }
+  } finally {
+    db.close()
+  }
+}
+
+const [command, raw, ...rest] = process.argv.slice(2)
+if (raw === '--cached') {
+  actions.context=['Configure local handoff',{id,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
+    confirmed:z.boolean().default(false),members:z.array(field).default([]),mode:z.enum(['lite','default','full']).default('default')}]
+  actions.chatSnapshot = ['Visible project chats',{...actions.list[1],task:id.optional()}]
+  actions.codexTarget = ['Refresh Codex handoff',{id,mode:z.literal('lite').default('lite')}]
+  actions.portable = ['Portable handoff',actions.resume[1]]
+  actions.importChat = ['Import pasted conversation',{provider:z.enum(clients),title:field.max(200),body:field.max(250000)}]
+  actions.delete = ['Delete shared task', {id,title:field,revision,archived:z.boolean()}]
+  actions.rename = ['Rename task', {id,title:field.max(200),previous:field}]
+  actions.preview = ['Preview chat', {native:field,offset:z.number().int().nonnegative().default(0)}]
+  actions.unbind = ['Unlink chat', {id,native:field}]
+}
+function resumeFlags(argv) {
+  const input = {}
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--budget') input.budget = Number(argv[++i])
+    else if (['--lite','--full','--default'].includes(arg) && !input.mode) input.mode = arg.slice(2)
+    else if (!arg.startsWith('-') && !input.id) input.id = arg
+    else throw Error('Usage: resume [id] [--lite|--default|--full] [--budget N]')
+  }
+  return input
+}
+if (command === 'projects' && raw === '-') {
+  try {
+    const { discoverProjects } = await import('./providers.mjs')
+    console.log(JSON.stringify(discoverProjects()))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode=1
+  }
+} else if (command === 'setup' && raw === '-') {
+  try {
+    const { setup } = await import('./setup.mjs')
+    const input = JSON.parse((await import('node:fs')).readFileSync(0,'utf8'))
+    const args = z.object({
+      action:z.enum(['install','remove','status']),
+      provider:z.enum(['cursor','codex','all']).default('all'),
+    }).strict().parse(input)
+    console.log(JSON.stringify(setup(args)))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode=1
+  }
+} else if (command === 'prompt') {
+  let output=raw==='cursor'?{continue:true}:{}
+  try {
+    const {target}=await import('./hooks.mjs')
+    const event=JSON.parse((await import('node:fs')).readFileSync(0,'utf8'))
+    const match=target(raw,event,true)
+    if(match){
+      const workspace=realpathSync(match.workspace)
+      if(statSync(dbFile(workspace),{throwIfNoEntry:false})?.isFile()){
+        const db=open(workspace)
+        try{
+          const text=await promptContext(db,match.native,(id,mode,exclude)=>
+            execute('portable',{workspace,id,mode,exclude},true))
+          if(text)output=raw==='cursor'?{continue:true,additional_context:text}:
+            {hookSpecificOutput:{hookEventName:'UserPromptSubmit',additionalContext:text}}
+        }finally{db.close()}
+      }
+    }
+  }catch(error){console.error('Hub context skipped:',error.code||error.name)}
+  console.log(JSON.stringify(output))
+} else if (command === 'hook') {
+  try {
+    const { target } = await import('./hooks.mjs')
+    const input = JSON.parse((await import('node:fs')).readFileSync(0,'utf8'))
+    const match = target(raw,input)
+    if (match) {
+      const workspace = realpathSync(match.workspace)
+      const db = open(workspace)
+      try { await sync(db, workspace, match.native) } finally { db.close() }
+    }
+  } catch (error) { console.error('Hub sync skipped:', error.code || error.name) }
+  console.log('{}')
+} else if (command === 'hooks' && raw === '-') {
+  const { configure } = await import('./hooks.mjs')
+  try {
+    const { action, provider } = z.object({
+      action: z.enum(['status', 'install', 'remove']),
+      provider: z.enum(['cursor','codex','claude','qoder']),
+    }).strict().parse(JSON.parse((await import('node:fs')).readFileSync(0, 'utf8')))
+    if (action !== 'status') configure(action, provider)
+    const status = configure('status', provider)
+    if (action !== 'status' && status.installed !== (action === 'install'))
+      throw Error('Hook configuration changed')
+    console.log(JSON.stringify(status))
+  } catch (error) {
+    console.error('无法读取或更新 hooks.json，请检查 JSON 格式及文件权限。', error.code || '')
+    process.exitCode = 1
+  }
+} else if (command === 'hooks') {
+  const { configure } = await import('./hooks.mjs')
+  const action = z.enum(['install','remove','status']).parse(raw)
+  const providers = process.argv[4] ? [z.enum(['cursor','codex','claude','qoder']).parse(process.argv[4])] : ['cursor','codex']
+  for (const provider of providers) console.log(configure(action,provider))
+} else if (command === 'mcp') {
+  const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js')
+  const { StdioServerTransport } = await import(
+    '@modelcontextprotocol/sdk/server/stdio.js'
+  )
+  const server = new McpServer({ name: 'ai-session-hub', version: '0.1.0' })
+  for (const [name, [description, fields]] of Object.entries(actions)) {
+    server.registerTool(
+      'session_' + name,
+      { description, inputSchema: { workspace: field, ...fields } },
+      async (args) => {
+        const result = await execute(name, args)
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] }
+      },
+    )
+  }
+  await server.connect(new StdioServerTransport())
+} else if (!Object.hasOwn(actions, command)) {
+  console.log(
+    'node hub.mjs <action> \'{"workspace":"/absolute/path", ...}\'\nnode hub.mjs mcp',
+  )
+  for (const [name, [description, fields]] of Object.entries(actions))
+    console.log(name, Object.keys(fields).join(' '), '-', description)
+  if (command && command !== '--help') process.exitCode = 1
+} else {
+  try {
+    const input =
+      raw === '-' || raw === '--cached'
+        ? (await import('node:fs')).readFileSync(0, 'utf8')
+        : command === 'resume' && raw && !raw.trimStart().startsWith('{')
+          ? JSON.stringify(resumeFlags([raw,...rest]))
+          : raw || '{}'
+    const args = z
+      .object({ workspace: field, ...actions[command][1] })
+      .strict()
+      .parse({ workspace: process.cwd(), ...JSON.parse(input) })
+    console.log(JSON.stringify(await execute(command, args, raw === '--cached'), null, command === 'resume' ? 0 : 2))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
+}
