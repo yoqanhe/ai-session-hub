@@ -1,6 +1,8 @@
 name: Test and package
 on:
   push:
+    branches-ignore: [main]
+    tags-ignore: ['*']
   pull_request:
   workflow_dispatch:
 permissions:
