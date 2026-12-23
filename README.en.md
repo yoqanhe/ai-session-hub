@@ -1,14 +1,20 @@
 # AI Session Hub
 
-[简体中文](README.md) · English · [Installation](docs/INSTALL.md) · [Development](docs/DEVELOPMENT.md) · [Privacy](SECURITY.md)
+[简体中文](README.md) · English · [Download](https://github.com/yoqanhe/ai-session-hub/releases/latest) · [Installation](docs/INSTALL.md) · [Development](docs/DEVELOPMENT.md) · [Privacy](SECURITY.md)
 
-Continue a development task across coding assistants on one Mac. A shared task links native chats in the same workspace, keeps versioned checkpoints and retrieves history on demand. The desktop UI currently uses Chinese labels. This is a source preview, independent of the client vendors.
+Continue a development task across coding assistants on one Mac. A shared task links native chats in the same workspace, keeps versioned checkpoints and retrieves history on demand. The desktop UI currently uses Chinese labels. This is a source preview, independent of the client vendors. A macOS package is published on [GitHub Releases](https://github.com/yoqanhe/ai-session-hub/releases/latest); building from source is also supported.
 
 ![Task and destination selector with synthetic data](docs/images/overview.png)
 
 ## Try it locally
 
-Install Node.js 22.18 or later and Xcode Command Line Tools. From the source directory run
+**Direct download (recommended):** get `AI-Session-Hub-macOS.zip` from [GitHub Releases](https://github.com/yoqanhe/ai-session-hub/releases/latest), unzip it, and move `AI Session Hub.app` to a stable location such as your Applications folder. The app is not notarized by Apple, so on first launch right-click it in Finder and choose **Open** to confirm; see the release notes for details. Verify the download with the accompanying `.sha256` file:
+
+```bash
+shasum -a 256 -c AI-Session-Hub-macOS.zip.sha256
+```
+
+**Build from source:** install Node.js 22.18 or later and Xcode Command Line Tools. From the source directory run
 
 ```bash
 npm ci

@@ -1,17 +1,23 @@
 # AI Session Hub
 
-简体中文 · [English](README.en.md) · [安装](docs/INSTALL.md) · [开发](docs/DEVELOPMENT.md) · [安全与隐私](SECURITY.md)
+简体中文 · [English](README.en.md) · [下载安装包](https://github.com/yoqanhe/ai-session-hub/releases/latest) · [安装](docs/INSTALL.md) · [开发](docs/DEVELOPMENT.md) · [安全与隐私](SECURITY.md)
 
 
 同一台 Mac 上的 Cursor、Codex、Claude Code、Qoder IDE、DeepSeek Harness 和 Trae 可共享开发任务。每个项目有独立的 SQLite 数据库。原生聊天可以多对一绑定到共享任务，交接时优先读取最新结构化摘要，按需检索历史。
 
 ![用模拟任务在不同工具之间继续对话](docs/images/overview.png)
 
-**本地数据默认以明文保存。** 使用前请阅读[数据保留与隐私说明](SECURITY.md)。本项目与各客户端厂商无隶属关系。当前版本为源码预览，尚未公开发行。
+**本地数据默认以明文保存。** 使用前请阅读[数据保留与隐私说明](SECURITY.md)。本项目与各客户端厂商无隶属关系。macOS 安装包已发布到 [GitHub Releases](https://github.com/yoqanhe/ai-session-hub/releases/latest)，也可从源码构建。
 
 ## 桌面版快速开始
 
-在 macOS 安装 Node.js 22.18+ 和 Xcode Command Line Tools 后，在源码目录执行以下命令。
+**直接下载（推荐）：** 前往 [GitHub Releases](https://github.com/yoqanhe/ai-session-hub/releases/latest) 下载 `AI-Session-Hub-macOS.zip`，解压后将 `AI Session Hub.app` 放到固定位置（如「应用程序」文件夹）。应用未经过 Apple 公证，首次打开时在 Finder 中右键点击应用选「打开」确认放行，详见 Releases 说明。可用随附的 `.sha256` 文件校验完整性：
+
+```bash
+shasum -a 256 -c AI-Session-Hub-macOS.zip.sha256
+```
+
+**从源码构建：** 在 macOS 安装 Node.js 22.18+ 和 Xcode Command Line Tools 后，在源码目录执行以下命令。
 
 ```bash
 npm ci
