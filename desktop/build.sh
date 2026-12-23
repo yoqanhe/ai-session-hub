@@ -10,7 +10,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>SessionHub</string>
 <key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>0.1.1</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleIconFile</key><string>SessionHub.icns</string>
 <key>CFBundleIdentifier</key><string>local.ai.sessionhub</string>
 <key>CFBundleName</key><string>AI Session Hub</string>

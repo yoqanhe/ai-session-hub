@@ -467,7 +467,7 @@ if (command === 'projects' && raw === '-') {
   const { StdioServerTransport } = await import(
     '@modelcontextprotocol/sdk/server/stdio.js'
   )
-  const server = new McpServer({ name: 'ai-session-hub', version: '0.1.0' })
+  const server = new McpServer({ name: 'ai-session-hub', version: '0.2.0' })
   for (const [name, [description, fields]] of Object.entries(actions)) {
     server.registerTool(
       'session_' + name,

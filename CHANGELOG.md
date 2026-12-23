@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Bidirectional automatic linking for Cursor and Codex resume commands, with history backfill and refreshed peer records before resume.
+- Optimized recovery modes: default loads post-checkpoint messages, full loads newest history within the token budget.
+- Custom one-shot sync: pick destination and source chats, per-chat limits by messages or turns, with source/token preview and hook receipts.
+- GitHub Actions now publishes macOS releases automatically from `main` based on `package.json` version.
+
 ## Unreleased · 0.1.0 candidate
 
 - Single-use resume and opt-in incremental Cursor/Codex handoffs on prompt submission.
