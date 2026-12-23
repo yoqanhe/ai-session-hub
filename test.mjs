@@ -305,7 +305,7 @@ test('setup preserves unrelated config, supports selective removal and rejects m
   assert.ok(readFileSync(skill,'utf8').endsWith('local edits'))
   assert.match(setup('status').codex.error,/^Skill 文件/)
   const template=readFileSync('integrations/codex/session/SKILL.md','utf8')
-  writeFileSync(skill,template.replace('/absolute/path/to/ai-session-hub','/Users/someone/repos/ai-session-hub'))
+  writeFileSync(skill,template.replace('/absolute/path/to/ai-session-hub','/opt/tools/ai-session-hub'))
   assert.ok(setup('install').codex.skill)
   assert.ok(readFileSync(skill,'utf8').includes('<!-- AI Session Hub '))
   setup('remove')
