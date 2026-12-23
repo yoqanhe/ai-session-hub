@@ -669,6 +669,8 @@ test('Worktree lifecycle shares tasks and filtered chats and protects local chan
   assert.throws(()=>doOp('bind',external,{id}))
   doOp('adopt',external)
   doOp('bind',external,{id})
+  doOp('bind',external,{title:'bound later'})
+  assert.ok(run('list',{},main).sessions.some(s=>s.title==='bound later'))
   writeFileSync(join(ext,'package.json'),JSON.stringify({scripts:{check:'node -e "console.log(12345)"'}}))
   assert.match(doOp('script',external,{name:'check'}),/12345/)
   assert.throws(()=>doOp('script',external,{name:'not-a-script'}))

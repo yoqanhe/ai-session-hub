@@ -158,6 +158,10 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   if(!document.querySelector('.treeDialog .treeField input'))throw Error('workspace form')
   document.querySelector('.treeDialog > .row:last-child button').click()
   if(document.querySelector('.treeDialog'))throw Error('workspace cancel')
+  Array.from($('treesPane').querySelectorAll('.treeCard button')).find(el=>el.textContent.includes('关联任务'))?.click()
+  if(!document.querySelector('.treeDialog .treeSelectBtn'))throw Error('bind task select')
+  document.querySelector('.treeDialog > .row:last-child button').click()
+  if(document.querySelector('.treeDialog'))throw Error('bind task cancel')
   $('back').click()
   await wait()
   detail.querySelector('#editor textarea').value='保存验证'

@@ -140,7 +140,16 @@ export function worktree(db,workspace,a,file){
     return '已纳管工作区'
   }
   ready(t)
-  if(op==='bind'&&id){bind(db,id,path);return '已设为任务默认工作区'}
+  if(op==='bind'){
+    let taskId=id
+    if(a.title?.trim()){
+      if(taskId)throw Error('请选择已有任务或填写新任务名称，二选一')
+      taskId=randomUUID()
+      db.prepare('INSERT INTO sessions(id,title,updated) VALUES(?,?,?)').run(taskId,a.title.trim(),Date.now())
+    }
+    if(!taskId||!db.prepare('SELECT 1 FROM sessions WHERE id=? AND archived=0').get(taskId))throw Error('请选择进行中的任务或同时创建新任务')
+    bind(db,taskId,path);return '已关联任务并设为默认工作区'
+  }
   if(op==='unbind'&&id){db.prepare('DELETE FROM task_trees WHERE session=? AND path=?').run(id,path);return '已解除绑定'}
   if(op==='create'){
     if(a.title!==undefined&&!a.title.trim())throw Error('请输入任务标题')

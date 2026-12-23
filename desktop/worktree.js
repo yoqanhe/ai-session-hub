@@ -139,6 +139,7 @@ function paintTrees(){
     })
     if(t.locked||t.pending)continue
     if(!t.managed){action('adopt','纳入管理');continue}
+    action('bindTask','关联任务…')
     if(task){
       if(!bound?.active)action('bind','设为任务默认')
       if(bound)action('unbind','解除绑定')
@@ -184,7 +185,7 @@ function paintTrees(){
       add(box,'small',t.path)
       const values={}
       const field=(key,title,value)=>{values[key]=treeInput(box,title,value)}
-      let client='codex', existing
+      let client='codex', existing, bindChoice
       if(['bind','unbind','archive','launch'].includes(op)){
         args.id=task.id
         add(box,'p','任务 · '+task.title)
@@ -208,6 +209,20 @@ function paintTrees(){
         field('title','新任务名称')
         pick(choice)
         add(box,'p','只检出已提交内容。创建后可在更多操作中初始化环境。')
+      }
+      if(op==='bindTask'){
+        bindChoice=t.tasks.find(x=>x.active)?.session||task?.id||'new'
+        const options=[...tasks.map(x=>[x.id,x.title]),['new','同时创建任务']]
+        if(!options.some(([v])=>v===bindChoice))bindChoice='new'
+        branchSelect(box,'选择要关联的任务',options,bindChoice,v=>{
+          bindChoice=v
+          values.title.parentElement.hidden=v!=='new'
+          values.title.disabled=v!=='new'
+        },'搜索任务名称')
+        field('title','新任务名称')
+        values.title.parentElement.hidden=bindChoice!=='new'
+        values.title.disabled=bindChoice!=='new'
+        add(box,'p','关联后，此工作区将成为该任务的默认目录。已有的其他任务绑定不会被删除，可在对应任务的工作区页解除绑定。')
       }
       if(op==='launch'){
         const options=add(box,'div')
@@ -264,9 +279,14 @@ function paintTrees(){
             await list()
             return '任务已归档'
           }
+          if(op==='bindTask'){
+            args.op='bind'
+            args.id=bindChoice&&bindChoice!=='new'?bindChoice:undefined
+            if(bindChoice!=='new')delete args.title
+          }
           const result=await call('worktree',args)
           const next=await call('worktree',{op:'list'})
-          if(op==='create'&&args.title)treeTask=next.tasks[0]?.id
+          if((op==='create'||op==='bindTask')&&args.title)treeTask=next.tasks[0]?.id
           treeFilter='all'
           treeView=next
           paintTrees()
