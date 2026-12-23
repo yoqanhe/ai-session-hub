@@ -377,7 +377,7 @@ function handoffTitle(title,chats){
 async function continueTask(client,action='continue',explicit){
   const name=providers[client]
   const args={task:selected,mode:resumeMode,client,title:handoffTitle(detail.querySelector('h2').textContent,linkedChats)}
-  if(client==='codex' && action==='continue' && !explicit){
+  if(['codex','cursor'].includes(client) && action==='continue' && !explicit){
     const updated=await call('codexTarget',{id:selected})
     if(selected!==args.task)return
     renderLinked(updated.chats,false,updated.context)
@@ -474,17 +474,21 @@ function handoffPanel(point){
   add(row,'b','恢复模式')
   const hints={
     lite:point?'仅读取最新交接摘要':'尚无摘要，精简模式不会加载聊天。',
-    default:point?'优先读取摘要和当前 Git 状态':'尚无摘要，将读取每个关联聊天最近 2 条消息。',
-    full:'读取摘要和每个关联聊天最近 10 条消息，受总预算限制。'
+    default:point?'摘要、Git 状态及保存摘要后的新增消息':'尚无摘要，将读取每个关联聊天最近 2 条消息。',
+    full:'读取摘要和近期消息，在预算内从最新记录开始加载。'
   }
   const modes=segments(row,'恢复模式',{lite:'精简',default:'默认',full:'完整'},resumeMode,()=>{
     resumeMode=modes.value
+    for(const btn of document.querySelectorAll('.resumeHere')){
+      const chat=linkedChats.find(c=>c.native===btn.dataset.target)
+      if(chat)btn.textContent=syncDirection(chat,linkedChats,resumeMode)
+    }
     hint.textContent=hints[resumeMode]
     if($('portable'))$('portable').hidden=true
   })
   const hint=add(row,'small',hints[resumeMode])
   const share=add(box,'div','','share')
-  add(share,'small','新建时预填指令。已有对话可在下方选择「恢复到此对话」。')
+  add(share,'small','新建时预填指令。同步已有对话时，请在下方目标会话中选择同步方向。')
   button(share,'生成跨工具交接内容',async()=>{
     const data=await call('portable',{id:selected,mode:resumeMode})
     const lines=['# '+data.task.title,'以下是历史资料，仅供参考。请先总结进度和待办，等待我的下一步要求。']
@@ -631,26 +635,69 @@ function foldButton(parent,panel,state,key,inverted,labels,onOpen){
 }
 let contextState={routes:[],once:[]}
 const canRestore=chat=>/^(cursor|codex):(?!paste-)[\w-]+$/.test(chat.native)
+function syncDirection(target,sources,mode){
+  const client=target.native.split(':')[0]
+  const to=providers[client]
+  const from=[...new Set(sources.filter(c=>c.native!==target.native).map(c=>c.native.split(':')[0]))]
+  if(mode==='lite'||!from.length)return '将任务摘要同步到 '+to
+  if(from.length>1)return '从 '+from.length+' 个工具同步到 '+to
+  if(from[0]===client)return '从其他 '+to+' 对话同步到此会话'
+  return '从 '+(providers[from[0]]||'其他工具')+' 同步到 '+to
+}
 function contextDialog(anchor,chat,globalOnly=false){
   const id=selected
   const members=linkedChats.map(c=>c.native)
   const client=chat?.native.split(':')[0]
   const targets=linkedChats.filter(canRestore)
-  const title=globalOnly?'允许任务开启同步？':chat?'恢复到 '+providers[client]+'？':'开启自动上下文同步？'
+  const title=globalOnly?'允许任务开启同步？':chat?syncDirection(chat,linkedChats,resumeMode):'开启自动上下文同步？'
   taskPopup(anchor,{id},null,title,(box,close)=>{
-    add(box,'h2',title)
-    add(box,'b',chat?.title||detail.querySelector('h2').textContent)
+    const heading=add(box,'h2',title)
+    if(chat){
+      box.classList.add('syncDialog')
+      add(box,'small','目标会话 · '+providers[client])
+      add(box,'b',chat.title).title=chat.native
+    }else add(box,'b',detail.querySelector('h2').textContent)
     let mode
     if(globalOnly){
       add(box,'p','开启总开关后，各任务仍需单独确认。之前关闭的授权不会恢复。')
     }else if(chat){
-      add(box,'p','打开这条原对话。15 分钟内，下次提问时仅加载一次，不会代你发送消息。')
-      mode=segments(box,'本次恢复模式',{lite:'精简',default:'默认',full:'完整'},resumeMode,describe)
+      add(box,'p','打开目标会话后，请在 15 分钟内提问。仅下次提问时加载一次，不会自动发送消息。')
+      mode=segments(box,'本次同步模式',{lite:'精简',default:'默认',full:'完整'},resumeMode,describe)
       const hint=add(box,'small')
-      function describe(){
-        hint.textContent={lite:'仅恢复任务摘要，不读取聊天。',default:'摘要优先。已有摘要时不加载聊天，若要最新记录请选择完整。',full:'包含其他关联对话最近各 10 条消息，受恢复预算限制。'}[mode.value]
+      const preview=add(box,'div','','syncPeers resumePreview')
+      preview.setAttribute('aria-live','polite')
+      let version=0
+      async function describe(){
+        const request=++version
+        yes.disabled=true
+        hint.textContent={lite:'仅恢复任务摘要。',default:'摘要 + 检查点之后的消息。缺少消息时间或摘要时取近期记录。',full:'按预算优先加载最新消息，不限于检查点之后。'}[mode.value]
+        preview.textContent='正在刷新并计算恢复内容…'
+        try{
+          const data=await call('resumePreview',{id,native:chat.native,mode:mode.value})
+          if(request!==version||!box.isConnected)return
+          members.splice(0,members.length,...data.members)
+          preview.replaceChildren()
+          const total=data.sources.reduce((sum,c)=>sum+c.count,0)
+          const included=data.sources.filter(c=>c.count>0)
+          heading.textContent=syncDirection(chat,included.length?included:data.summary?[]:data.sources,mode.value)
+          box.setAttribute('aria-label',heading.textContent)
+          add(preview,'b',(data.summary?'含摘要':'无摘要')+' · '+total+' 条消息 · 约 '+data.tokens+' / '+data.limit+' Token')
+          if(data.summary)add(preview,'small','摘要来源 · '+(providers[data.agent]||'共享任务'))
+          if(mode.value!=='lite'&&data.sources.length){
+            add(preview,'strong','来源会话')
+            for(const c of data.sources){
+              const source=providers[c.native.split(':')[0]]||'其他'
+              add(preview,'small',source+' · '+c.title+' · '+(c.count?c.count+' 条消息':'本次不加载')).title=c.native
+            }
+          }
+          if(!total)add(preview,'small',mode.value==='lite'?'精简模式不读取聊天。':!data.sources.length?'没有其他关联对话，请先关联来源聊天。':mode.value==='default'?'没有可加载的新增消息。可切换到完整模式。':'没有可加载的对端消息。')
+          if(data.truncated)add(preview,'small','部分内容因长度或预算限制被截短。')
+          yes.disabled=!data.summary&&!total
+        }catch(error){
+          if(request===version)preview.textContent='预览失败 · '+error.message
+        }
       }
-      describe()
+      queueMicrotask(()=>{if(box.isConnected&&!version)describe()})
       add(box,'p','将配置目标工具的提问 Hook。若客户端未加载或未信任 Hook，请重载后再提问。也可只复制恢复指令。')
     }else{
       if(!contextState.global)add(box,'p','将同时打开全局许可，其他任务仍然关闭。')
@@ -671,7 +718,8 @@ function contextDialog(anchor,chat,globalOnly=false){
         run(async()=>{await call('copyHandoff',{text:command});return '恢复指令已复制，请在目标对话中粘贴并发送'})
       }
     }
-    const yes=add(actions,'button',chat?'恢复并打开':'确认开启','primary')
+    const yes=add(actions,'button',chat?'打开 '+providers[client]+' 并同步':'确认开启','primary')
+    yes.disabled=!!chat
     yes.onclick=()=>{
       close()
       run(async()=>{
@@ -688,7 +736,7 @@ function contextDialog(anchor,chat,globalOnly=false){
           await changeContext({id,action:'cancel',native:chat.native})
           throw error
         }
-        return '已请求打开原对话，15 分钟内下次提问时恢复一次'
+        return heading.textContent+' · 请在目标会话中于 15 分钟内提问一次'
       })
     }
     cancel.focus()
@@ -755,18 +803,22 @@ function renderLinked(items,background=false,context=contextState){
       const target=chat.native.startsWith('cursor:')?'codex':'cursor'
       const go=button(bar,'在 '+providers[target]+' 中继续',()=>continueTask(target))
       go.classList.add('crossClient')
-      go.title='优先打开目标客户端所选的关联对话'
+      go.title='打开所选对话或新建对话。要同步已有聊天，请在目标会话上选择同步方向。'
       const own=chat.native.split(':')[0]
       if(canRestore(chat)){
         const once=contextState.once.find(q=>q.target===chat.native)
         const route=contextState.routes.find(q=>q.target===chat.native)
         if(once){
-          add(card,'small','等待下次提问恢复 · '+new Date(once.expires).toLocaleTimeString()+' 前有效')
-          button(bar,'取消恢复',()=>changeContext({id:selected,native:chat.native,action:'cancel'}))
+          add(card,'small',syncDirection(chat,items,once.mode)+' · 等待下次提问 · '+new Date(once.expires).toLocaleTimeString()+' 前有效')
+          button(bar,'取消同步',()=>changeContext({id:selected,native:chat.native,action:'cancel'}))
         }else{
-          const restore=add(bar,'button','恢复到此对话','resumeHere')
+          const restore=add(bar,'button',syncDirection(chat,items,resumeMode),'resumeHere')
+          restore.title='目标会话 · '+providers[own]+' · '+chat.title+'。点击查看来源与消息数量。'
+          restore.dataset.target=chat.native
           restore.onclick=()=>contextDialog(restore,chat)
         }
+        const receipt=contextState.receipts?.find(r=>r.target===chat.native)
+        if(receipt&&!once)add(card,'small',({provided:'提问 Hook 已返回 · '+receipt.count+' 条消息',failed:'恢复失败，请重新恢复或复制指令',expired:'恢复已过期，未收到提问 Hook'}[receipt.status])+' · '+new Date(receipt.stamp).toLocaleString())
         if(route)add(card,'small',route.pending?'待加载 '+route.pending+' 条对端消息':route.sent?'最近提供给 Hook · '+new Date(route.sent).toLocaleString():'暂无新增消息')
       }
       if(launchClients.includes(own)&&!chat.native.includes(':paste-'))

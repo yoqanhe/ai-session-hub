@@ -122,15 +122,20 @@ async function parse(file, provider, workspace) {
 }
 
 // Only a first user turn with the exact desktop resume command identifies a handoff.
-function linkCodex(db,native,body,task){
-  const match=body?.trim().match(/^(?:任务主题：「[^\r\n]*」\r?\n)?\$session resume ([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})(?: --(?:lite|default|full))?$/i)
+function linkResume(db,native,body,task){
+  if(!/^(cursor|codex):(?!paste-)[\w-]+$/.test(native))return
+  const text=body?.trim().replaceAll('\r\n','\n')
+  const cursor=native.startsWith('cursor:')
+  const command=cursor?text?.replace(/\n任务主题：「[^\n]*」$/,''):text?.replace(/^任务主题：「[^\n]*」\n/,'')
+  if(!command?.startsWith(cursor?'/':'$'))return
+  const match=command.slice(1).match(/^session resume ([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})(?: --(?:lite|default|full))?$/i)
   if(!match || (task && match[1]!==task))return
   db.prepare(`INSERT OR IGNORE INTO bindings(native,session)
     SELECT ?,id FROM sessions WHERE id=? AND archived=0
     AND NOT EXISTS(SELECT 1 FROM manual_unlinks WHERE native=?)`).run(native,match[1],native)
 }
 
-export async function sync(db, workspace, native, codexTask) {
+export async function sync(db, workspace, native, linkTask) {
   const codex = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
   const cursor =
     process.env.HUB_CURSOR_ROOT || path.join(os.homedir(), '.cursor/projects')
@@ -145,7 +150,7 @@ export async function sync(db, workspace, native, codexTask) {
     ],
     ['codex', path.join(codex, 'sessions')],
     ['codex', path.join(codex, 'archived_sessions')],
-    ...(!codexTask&&(!native||/^(claude|qoder):/.test(native))?extraRoots(workspace):[]),
+    ...(!linkTask&&(!native||/^(claude|qoder):/.test(native))?extraRoots(workspace):[]),
   ]
   const known = db.prepare('SELECT stamp FROM sources WHERE file=?')
   const add = db.prepare(
@@ -154,7 +159,7 @@ export async function sync(db, workspace, native, codexTask) {
   let changed = 0
   const skipped = []
   for (const [provider, root] of roots) {
-    if(codexTask && provider!=="codex")continue
+    if(linkTask && !['cursor','codex'].includes(provider))continue
     if (native && !native.startsWith(provider + ':')) continue
     for (const file of files(root)) {
       if(provider==='deepseek'&&!file.endsWith('/session.v4.jsonl.zstd'))continue
@@ -196,7 +201,7 @@ export async function sync(db, workspace, native, codexTask) {
             data.messages.forEach((m, i) =>
               add.run(file, i, m.role, m.body, m.time),
             )
-            if(provider==='codex')linkCodex(db,data.id,data.messages.find(m=>m.role==='user')?.body,codexTask)
+            linkResume(db,data.id,data.messages.find(m=>m.role==='user')?.body,linkTask)
             changed++
           }
           db.exec('COMMIT')
@@ -211,12 +216,12 @@ export async function sync(db, workspace, native, codexTask) {
     }
   }
   // Include already indexed rollouts created by older desktop versions.
-  if(codexTask){
+  if(!native){
     const rows=db.prepare(`SELECT native,(SELECT body FROM messages m WHERE m.file=s.file
       AND role='user' ORDER BY seq LIMIT 1) AS body FROM visible_sources s
-      WHERE native LIKE 'codex:%' AND native NOT LIKE 'codex:paste-%'
+      WHERE (native LIKE 'codex:%' OR native LIKE 'cursor:%')
       AND NOT EXISTS(SELECT 1 FROM bindings b WHERE b.native=s.native)`).all()
-    for(const row of rows)linkCodex(db,row.native,row.body,codexTask)
+    for(const row of rows)linkResume(db,row.native,row.body,linkTask)
   }
   return { changed, skipped }
 }

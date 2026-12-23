@@ -19,6 +19,12 @@ function enable(db){
 }
 export function schema(db){
   db.exec(`
+    CREATE TABLE IF NOT EXISTS resume_receipts(
+      session TEXT REFERENCES sessions ON DELETE CASCADE, target TEXT PRIMARY KEY,
+      status TEXT, stamp INTEGER, count INTEGER);
+    CREATE TRIGGER IF NOT EXISTS revoke_receipts AFTER DELETE ON bindings BEGIN
+      DELETE FROM resume_receipts WHERE session=old.session;
+    END;
     CREATE TABLE IF NOT EXISTS resume_once(
       session TEXT REFERENCES sessions ON DELETE CASCADE, target TEXT PRIMARY KEY,
       ticket TEXT, mode TEXT, expires INTEGER);
@@ -57,7 +63,10 @@ export function contextStatus(db,id){
   const routes=db.prepare(`SELECT target,max(sent) AS sent,sum((SELECT count(*) FROM messages m
     WHERE m.file=(SELECT file FROM visible_sources WHERE native=d.source ORDER BY modified DESC,file LIMIT 1)
     AND m.seq>d.position)) AS pending FROM deliveries d WHERE session=? AND epoch=? GROUP BY target`).all(id,key)
-  return {once,routes,global:!!key}
+  const receipts=db.prepare('SELECT target,status,stamp,count FROM resume_receipts WHERE session=?').all(id)
+  for(const row of db.prepare('SELECT target,expires FROM resume_once WHERE session=? AND expires<=?').all(id,Date.now()))
+    receipts.push({target:row.target,status:'expired',stamp:row.expires})
+  return {once,routes,global:!!key,receipts}
 }
 export function configureContext(db,{id,action,native,mode,confirmed,members}){
   return transaction(db,()=>{
@@ -73,6 +82,7 @@ export function configureContext(db,{id,action,native,mode,confirmed,members}){
       if(!confirmed||JSON.stringify(list)!==JSON.stringify([...members].sort()))throw Error('关联对话已变化，请刷新后重新确认')
       if(action==='once'){
         if(!supported(native)||!list.includes(native))throw Error('目标会话不可用')
+        db.prepare('DELETE FROM resume_receipts WHERE target=?').run(native)
         installContextHooks([native.split(':')[0]],false)
         db.prepare('INSERT OR REPLACE INTO resume_once VALUES(?,?,?,?,?)')
           .run(id,native,randomUUID(),mode,Date.now()+900000)
@@ -100,9 +110,16 @@ export async function promptContext(db,native,restore){
   const id=target.session
   const queued=db.prepare('SELECT * FROM resume_once WHERE target=? AND session=? AND expires>?').get(native,id,Date.now())
   if(queued){
-    const result=await restore(id,queued.mode,native)
-    if(db.prepare('DELETE FROM resume_once WHERE ticket=? AND expires>?').run(queued.ticket,Date.now()).changes)
-      return hint+JSON.stringify(result)
+    const finish=(status,count)=>transaction(db,()=>{
+      if(!db.prepare('DELETE FROM resume_once WHERE ticket=? AND expires>?').run(queued.ticket,Date.now()).changes)return false
+      db.prepare('INSERT OR REPLACE INTO resume_receipts VALUES(?,?,?,?,?)').run(id,native,status,Date.now(),count)
+      return true
+    })
+    try{
+      const result=await restore(id,queued.mode,native)
+      const count=result.chats.reduce((sum,c)=>sum+c.messages.length,0)
+      if(finish('provided',count))return hint+JSON.stringify(result)
+    }catch(error){finish('failed',0);throw error}
     return
   }
   const key=epoch(db)

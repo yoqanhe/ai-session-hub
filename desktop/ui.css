@@ -258,3 +258,10 @@ button.destructive:hover{background:#961521}
 .resumeHere{color:var(--linked-accent);border-color:var(--linked-line)}
 .syncControl .globalContext{order:3;background:transparent;color:var(--sub);font-size:12px;padding:3px 7px;min-height:26px}
 .syncControl .globalContext:hover{background:var(--paper);color:var(--ink)}
+
+.taskDialog.syncDialog{width:min(480px,92vw);overflow-wrap:anywhere}
+.syncDialog h2{margin-bottom:10px}
+.syncDialog>small,.syncDialog>b,.resumePreview strong{display:block}
+.syncDialog .segments,.syncDialog .resumePreview,.resumePreview strong{margin-top:10px}
+.syncDialog .resumePreview{padding:12px;max-height:180px}
+.resumePreview strong{font-size:12px}

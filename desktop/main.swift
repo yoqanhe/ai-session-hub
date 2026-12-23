@@ -179,7 +179,7 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
             return
         }
         if !["hooks","setup","projects"].contains(action) {
-            guard !workspace.isEmpty, ["list","sync","context","chatSnapshot","codexTarget","resume","bind","unbind","preview","archive","create","importChat","portable","rename","delete","checkpoint","search"].contains(action) else {
+            guard !workspace.isEmpty, ["list","sync","context","chatSnapshot","resumePreview","codexTarget","resume","bind","unbind","preview","archive","create","importChat","portable","rename","delete","checkpoint","search"].contains(action) else {
                 reply(id,Data("请先选择项目".utf8),true)
                 return
             }

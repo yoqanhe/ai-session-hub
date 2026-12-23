@@ -50,7 +50,7 @@ The project chat view checks indexed records on focus and every ten seconds whil
 
 ## Context in existing Cursor and Codex threads
 
-Choose **恢复到此对话** on the destination thread and confirm a mode. The next prompt in that thread within 15 minutes gets one handoff. Choose full for recent messages when a checkpoint exists. Copy-only is available for unsupported clients.
+Choose the sync direction on the destination thread (e.g. **从 Cursor 同步到 Codex** for Cursor → Codex) and confirm a mode. The next prompt in that thread within 15 minutes gets one handoff. Choose full for recent messages when a checkpoint exists. Copy-only is available for unsupported clients.
 
 Automatic context is off by default. Confirm **自动上下文同步** for the listed conversations. Stop hooks index turns and submit hooks attach new messages from the opposite client, up to 1500 tokens per prompt. Each destination has its own offset. This requires compatible, trusted hooks. Global revocation, archiving or changing bindings requires new consent. No prompt is submitted by Hub.
 
@@ -75,8 +75,8 @@ Use `$session resume TASK_ID` in Codex or `/session resume TASK_ID` in Cursor. O
 | Mode | Contents |
 | --- | --- |
 | `--lite` | Task and latest summary |
-| `--default` | Summary and Git state, or two recent messages per chat when no checkpoint exists |
-| `--full` | Summary, Git state and up to ten recent messages per chat |
+| `--default` | Summary, Git state and post-checkpoint messages, or the last two per chat without a checkpoint |
+| `--full` | Summary, Git state and recent history within the token budget |
 
 The default cap is 4096 estimated tokens per resume response. Set `HUB_TOKEN_BUDGET` for the service or lower it with `--budget` (minimum 256). The cap excludes other calls, model responses and protocol overhead. Check `budget.truncated` before assuming the full history is present.
 

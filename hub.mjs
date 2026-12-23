@@ -27,6 +27,8 @@ function open(workspace) {
       seq INTEGER, role TEXT, body TEXT, time INTEGER, PRIMARY KEY(file,seq));
     CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT, revision INTEGER DEFAULT 0,
       updated INTEGER, archived INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS checkpoint_positions(session TEXT REFERENCES sessions ON DELETE CASCADE,
+      native TEXT, revision INTEGER, position INTEGER, PRIMARY KEY(session,native));
     CREATE TABLE IF NOT EXISTS bindings(native TEXT PRIMARY KEY, session TEXT REFERENCES sessions);
     CREATE TABLE IF NOT EXISTS manual_unlinks(native TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS points(session TEXT REFERENCES sessions, revision INTEGER,
@@ -96,7 +98,7 @@ const actions = {
   create: ['Create a shared task', { title: field.max(200) }],
   bind: ['Link an indexed native chat to a shared task', { id, native: field }],
   resume: [
-    'Restore a task. lite: summary only. default: summary and Git, recent fallback without summary. full: include recent history. Shared output token cap.',
+    'Restore a task. lite: summary only. default: summary, Git and new messages since checkpoint, recent fallback without summary. full: newest history within budget. Shared output token cap.',
     {
       id: id.optional(),
       mode: z.enum(['lite','default','full']).default('default'),
@@ -250,7 +252,12 @@ async function execute(name, args, cached = false) {
       }
       return configureContext(db,args)
     }
-    if(name==='codexTarget')await sync(db,workspace,null,id)
+    if(['codexTarget','resumePreview'].includes(name))await sync(db,workspace,null,id)
+    if(name==='checkpoint'||(name==='portable' && args.exclude && args.mode!=='lite')){
+      for(const row of db.prepare('SELECT native FROM bindings WHERE session=?').all(id)){
+        if(row.native!==args.exclude && /^(cursor|codex):(?!paste-)/.test(row.native))await sync(db,workspace,row.native)
+      }
+    }
     const state = args.mode === 'lite' ? null : git(workspace)
     if (name === 'checkpoint') {
       db.exec('BEGIN IMMEDIATE')
@@ -269,6 +276,9 @@ async function execute(name, args, cached = false) {
           JSON.stringify(state),
           now,
         )
+        db.prepare(`INSERT OR REPLACE INTO checkpoint_positions
+          SELECT session,native,?,max(seq) FROM bindings JOIN visible_sources USING(native)
+          JOIN messages USING(file) WHERE session=? GROUP BY native`).run(revision+1,id)
         db.exec('COMMIT')
         return { id, revision: revision + 1 }
       } catch (error) {
@@ -281,29 +291,48 @@ async function execute(name, args, cached = false) {
       .get(id, task.revision)
     if (point) point.state = JSON.parse(point.state)
     // The local desktop editor needs lossless text to avoid saving a clipped draft.
-    if (!cached || name==='portable') {
-      const { restore } = await import('./resume.mjs')
-      const cap = z.coerce.number().int().min(256).parse(process.env.HUB_TOKEN_BUDGET ?? 4096)
-      const limit = Math.min(cap, args.budget ?? cap)
-      const full = args.mode === 'full'
+    if (!cached || name==='portable'||name==='resumePreview') {
+      const {restore,tokens}=await import('./resume.mjs')
+      const cap=z.coerce.number().int().min(256).parse(process.env.HUB_TOKEN_BUDGET??4096)
+      const limit=Math.min(cap,args.budget??cap)
+      const preview=name==='resumePreview'
+      const exclude=preview?native:args.exclude??''
       let history
-      if (full || (!point && args.mode === 'default')) {
-        if(!cached)await sync(db, workspace)
-        // Round-robin across chats, newest message from each chat first.
-        const size = full ? 1200 : 400
-        history = db.prepare(`
-          WITH ranked AS (
-            SELECT native, role, substr(body,1,?) AS body, length(body)>? AS clipped,
-              time, modified, row_number() OVER (
-                PARTITION BY native ORDER BY modified DESC, file, seq DESC
-              ) AS n
-            FROM bindings JOIN visible_sources USING(native) JOIN messages USING(file)
-            WHERE session=? AND native<>?
+      if(args.mode!=='lite'){
+        if(!cached || (name==='portable'&&!exclude))await sync(db,workspace)
+        // Timestamps are missing from many Cursor logs. Prefer a saved message offset.
+        // For old checkpoints, only include the recent tail of an updated, undated log.
+        const size=args.mode==='full'?Math.min(limit*4,16000):1200
+        history=db.prepare(`
+          WITH current AS (
+            SELECT native,file,modified,row_number() OVER(
+              PARTITION BY native ORDER BY modified DESC,file) AS rank
+            FROM bindings JOIN visible_sources USING(native) WHERE session=? AND native<>?
+          ), ranked AS (
+            SELECT c.native,m.role,substr(m.body,1,?) AS body,length(m.body)>? AS clipped,
+              m.time,c.modified,m.seq,p.position,row_number() OVER (
+                PARTITION BY c.native ORDER BY m.seq DESC) AS n
+            FROM current c JOIN messages m USING(file)
+            LEFT JOIN checkpoint_positions p ON p.session=? AND p.native=c.native AND p.revision=?
+            WHERE c.rank=1
           )
-          SELECT * FROM ranked WHERE n<=? ORDER BY n,modified DESC,native
-        `).iterate(size, size, id, args.exclude??'', full ? 10 : 2)
+          SELECT * FROM ranked WHERE ? OR CASE
+            WHEN ? IS NULL THEN n<=2
+            WHEN position IS NOT NULL THEN seq>position
+            WHEN time IS NOT NULL THEN time>?
+            ELSE modified>? AND n<=2 END
+          ORDER BY n,modified DESC,native
+        `).iterate(id,exclude,size,size,id,task.revision,Number(args.mode==='full'),
+          point?.created??null,point?.created??0,point?.created??0)
       }
-      return restore({ workspace, task, point, state, mode:args.mode, limit, history })
+      const result=restore({workspace,task,point,state,mode:args.mode,limit,history})
+      if(!preview)return result
+      const peers=chatList(db,{id})
+      if(!peers.some(c=>c.native===native))throw Error('目标已不可用，请刷新任务')
+      return {tokens:tokens(result),limit,truncated:result.budget.truncated,summary:!!result.point?.summary,agent:result.point?.agent,
+        members:peers.map(c=>c.native),
+        sources:peers.filter(c=>c.native!==native).map(c=>({native:c.native,title:c.title,
+          count:result.chats.find(item=>item.native===c.native)?.messages.length??0}))}
     }
     const chats = chatList(db, { id })
     const recent =
@@ -330,6 +359,7 @@ if (raw === '--cached') {
   actions.context=['Configure local handoff',{id,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
     confirmed:z.boolean().default(false),members:z.array(field).default([]),mode:z.enum(['lite','default','full']).default('default')}]
   actions.chatSnapshot = ['Visible project chats',{...actions.list[1],task:id.optional()}]
+  actions.resumePreview=['Preview one-shot context',{...actions.resume[1],id,native:field}]
   actions.codexTarget = ['Refresh Codex handoff',{id,mode:z.literal('lite').default('lite')}]
   actions.portable = ['Portable handoff',actions.resume[1]]
   actions.importChat = ['Import pasted conversation',{provider:z.enum(clients),title:field.max(200),body:field.max(250000)}]

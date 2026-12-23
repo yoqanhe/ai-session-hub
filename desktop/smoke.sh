@@ -239,6 +239,8 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   detail.querySelector('.renameTask .primary').click()
   await wait()
   if($('tasks').querySelector('.selected b').textContent!=='首页无障碍优化'||detail.querySelector('#editor textarea').value!=='保存验证'||!$('linkedItems'))throw Error('rename')
+  // Keep the periodic snapshot request out of the mock launch recorder.
+  checkingChats=true
   const originalCall=call
   const requests=[]
   call=async(action,args)=>action==='codexTarget'?{chats:linkedChats}:requests.push({action,...args})
@@ -248,7 +250,11 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   const mockChats=clients.flatMap(client=>[1,3,2].map(activity=>({
     activity,native:client+':'+activity,title:client+' '+activity,messages:[]
   })))
+  renderLinked([mockChats[0],mockChats[3]])
+  const directions=[...document.querySelectorAll('.resumeHere')].map(b=>b.textContent)
+  if(directions.join('|')!=='从 Cursor 同步到 Codex|从 Codex 同步到 Cursor')throw Error('sync direction')
   renderLinked(mockChats)
+  if(!document.querySelector('.resumeHere').textContent.includes('6 个工具'))throw Error('multi-source direction')
   const autoSwitch=()=>$('linked').querySelector('.syncControl .switch')
   if(autoSwitch().getAttribute('aria-checked')!=='false')throw Error('context default')
   autoSwitch().click()
@@ -258,6 +264,7 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   const recording=call
   call=async(action,args)=>{
     if(action==='hooks')return {installed:true}
+    if(action==='resumePreview')return {members:mockChats.map(c=>c.native),tokens:250,limit:4096,summary:true,sources:[{title:'example',native:'cursor:1',count:4}]}
     requests.push({action,...args})
     if(action==='context')return {routes:args.action==='on'?[{target:'cursor:1'}]:[],once:[]}
   }
@@ -271,6 +278,9 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   if(requests.pop().action!=='off')throw Error('revoke')
   $('linked').querySelector('.resumeHere').click()
   document.querySelector('.taskDialog [value=full]').click()
+  await wait()
+  if(document.querySelector('.syncDialog h2').textContent!=='从 Cursor 同步到 Codex'||!document.querySelector('.syncDialog').textContent.includes('目标会话 · Codex'))throw Error('preview direction')
+  if(!document.querySelector('.resumePreview').textContent.includes('4 条消息'))throw Error('context preview')
   document.querySelector('.taskDialog .primary').click()
   await wait()
   const opened=requests.pop(), once=requests.pop()
@@ -311,6 +321,7 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
        actual.map(r=>r.client+':'+r.action).join(',')!=='codex:continueTask,codex:copyCommand,cursor:continueTask,cursor:continueTask,cursor:copyCommand,codex:continueTask')throw Error('handoff actions')
   }
   call=originalCall
+  checkingChats=false
   if(detail.querySelector('.launch').scrollWidth>detail.querySelector('.launch').clientWidth)throw Error('launch overflow')
   $('linked').querySelector('.ghost').click()
   await wait()
@@ -337,7 +348,9 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   if($('tasks').querySelector('.task'))throw Error('delete')
   if(document.body.scrollWidth>innerWidth || document.querySelector('section').scrollWidth>document.querySelector('section').clientWidth)throw Error('horizontal overflow')
   if(document.querySelector('.brand img').naturalWidth!==256)throw Error('app icon')
+  $('projectButton').click()
   if(!document.querySelector('#choose svg').getBBox().width)throw Error('icon sprite')
+  $('projectButton').click()
   if(!getComputedStyle(document.body).getPropertyValue('--color-text-primary'))throw Error('theme')
   await setTheme('dark')
   document.title='OK'

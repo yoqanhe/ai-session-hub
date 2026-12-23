@@ -108,7 +108,7 @@ test('Cursor ↔ Codex handoff over stdio MCP', async (t) => {
   )
   const basic = await call('resume')
   assert.equal(basic.task.id,id)
-  assert.deepEqual(basic.chats,[])
+  assert.deepEqual(basic.chats.map(c=>c.messages.map(m=>m.body)),[['首屏回归']])
   assert.equal(basic.mode,'default')
   const lite = await call('resume',{id,mode:'lite'})
   assert.equal(lite.state,undefined)
@@ -134,8 +134,8 @@ test('Cursor ↔ Codex handoff over stdio MCP', async (t) => {
   await assert.rejects(call('resume', { workspace: other, id }), /Unknown task/)
   for (let i=0;i<14;i++) appendFileSync(cursor,line({role:'user',message:{content:String(i)}}))
   const full = await call('resume',{mode:'full'})
-  assert.deepEqual(full.chats.find(c=>c.native==='cursor:a').messages.map(m=>m.body),
-    Array.from({length:10},(_,i)=>String(i+4)))
+  assert.deepEqual(full.chats.find(c=>c.native==='cursor:a').messages.slice(-14).map(m=>m.body),
+    Array.from({length:14},(_,i)=>String(i)))
   const limited = await call('resume',{mode:'full',budget:256})
   assert.ok(tokens(limited)<=256)
   assert.equal(limited.budget.truncated,true)
@@ -432,7 +432,7 @@ test('Codex resume opens the linked thread and respects manual unlink',t=>{
   assert.equal(run('codexTarget',{id}).chats.length,1)
   const saved=JSON.stringify({type:'session_meta',payload:{id:native.slice(6),cwd:workspace}})+'\n'+msg('restored')
   rmSync(file)
-  assert.deepEqual(run('chatSnapshot',{task:id}),{chats:[],linked:[],context:{global:false,once:[],routes:[]}})
+  assert.deepEqual(run('chatSnapshot',{task:id}),{chats:[],linked:[],context:{global:false,once:[],routes:[],receipts:[]}})
   assert.deepEqual(run('preview',{native}).messages,[])
   assert.deepEqual(run('search',{query:'resume'}),[])
   assert.deepEqual(run('resume',{id}).chats,[])
@@ -537,4 +537,46 @@ test('discoverProjects merges Codex and Cursor local workspaces',async t=>{
     if(prevCodex===undefined)delete process.env.CODEX_HOME; else process.env.CODEX_HOME=prevCodex
     if(prevCursor===undefined)delete process.env.HUB_CURSOR_ROOT; else process.env.HUB_CURSOR_ROOT=prevCursor
   }
+})
+
+test('Cursor and Codex auto-link first-turn commands, refresh preview and report one-shot delivery',t=>{
+  const base=realpathSync(mkdtempSync(join(tmpdir(),'hub-both-')))
+  t.after(()=>rmSync(base,{recursive:true,force:true}))
+  const workspace=join(base,'demo')
+  const env={...process.env,HOME:base,HUB_HOME:join(base,'db'),CODEX_HOME:join(base,'.codex'),HUB_CURSOR_ROOT:join(base,'projects')}
+  const folder=join(env.HUB_CURSOR_ROOT,workspace.slice(1).replaceAll('/','-'),'agent-transcripts')
+  for(const dir of [folder,workspace,join(env.CODEX_HOME,'sessions')])mkdirSync(dir,{recursive:true})
+  const run=(action,args={},arg='--cached')=>JSON.parse(execFileSync(process.execPath,['--no-warnings',process.env.TEST_HUB_CLI||'hub.mjs',action,arg],{env,input:JSON.stringify({workspace,...args})}))
+  const {id}=run('create',{title:'demo'})
+  const a=join(folder,'one.jsonl'),b=join(env.CODEX_HOME,'sessions','rollout-two.jsonl')
+  const line=row=>JSON.stringify(row)+'\n'
+  const cursor=content=>line({role:'user',message:{content}})
+  const codex=message=>line({type:'event_msg',payload:{type:'user_message',message}})
+  writeFileSync(a,cursor('/session resume '+id+' --default\n任务主题：「demo」'))
+  writeFileSync(join(folder,'invalid.jsonl'),cursor('example')+cursor('/session resume '+id))
+  writeFileSync(b,line({type:'session_meta',payload:{cwd:workspace,id:'two'}})+codex('$session resume '+id))
+  const members=['cursor:one','codex:two']
+  assert.deepEqual(run('codexTarget',{id}).chats.map(c=>c.native).sort(),[...members].sort())
+  run('checkpoint',{id,revision:0,agent:'cursor',summary:'saved'})
+  const preview=native=>run('resumePreview',{id,native,mode:'default'})
+  assert.equal(preview(members[0]).sources[0].count,0)
+  appendFileSync(a,cursor('cursor newest'))
+  appendFileSync(b,codex('codex newest'))
+  for(const native of members){
+    const [provider,sid]=native.split(':')
+    const data=preview(native)
+    assert.equal(data.sources[0].count,1)
+    assert.ok(data.tokens>0&&data.tokens<=data.limit)
+    run('context',{id,native,members,action:'once',mode:'default',confirmed:true})
+    const event=provider==='cursor'?{workspace_roots:[workspace],conversation_id:sid,hook_event_name:'beforeSubmitPrompt'}:{cwd:workspace,session_id:sid,hook_event_name:'UserPromptSubmit'}
+    const result=run('prompt',event,provider)
+    const content=result.additional_context||result.hookSpecificOutput.additionalContext
+    const parsed=JSON.parse(content.split('\n')[1])
+    assert.equal(parsed.chats.length,1)
+    assert.equal(parsed.chats[0].messages[0].body,provider==='cursor'?'codex newest':'cursor newest')
+    assert.equal(run('resume',{id}).context.receipts.find(r=>r.target===native).status,'provided')
+  }
+  run('unbind',{id,native:members[0]})
+  appendFileSync(a,cursor('opted out'))
+  assert.equal(run('codexTarget',{id}).chats.length,1)
 })
