@@ -7,6 +7,8 @@ cp -R "dist/AI Session Hub.app" "$app"
 export HUB_HOME="$base/db" CODEX_HOME="$base/codex" HUB_CURSOR_ROOT="$base/projects"
 export HUB_TEST_WORKSPACE="$base"
 canonical=$(cd "$base" && pwd -P)
+git -C "$base" init -q -b main
+git -C "$base" -c user.name=Hub -c user.email=hub@example.invalid commit --allow-empty -qm init
 folder="$HUB_CURSOR_ROOT/$(echo "${canonical#/}" | tr / -)/agent-transcripts"
 mkdir -p "$folder"
 for n in {1..11}; do
@@ -149,6 +151,15 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   $('create').elements[0].value='桌面测试'
   $('create').querySelector('button').click()
   await wait()
+  $('trees').click()
+  await wait()
+  if(!$('treesPane').querySelector('.treeCard')||$('treesPane').hidden)throw Error('workspace discovery')
+  $('treesPane').querySelector('.treeTop .primary').click()
+  if(!document.querySelector('.treeDialog .treeField input'))throw Error('workspace form')
+  document.querySelector('.treeDialog > .row:last-child button').click()
+  if(document.querySelector('.treeDialog'))throw Error('workspace cancel')
+  $('back').click()
+  await wait()
   detail.querySelector('#editor textarea').value='保存验证'
   $('sync').click()
   await wait()
@@ -245,6 +256,12 @@ cat >> "$app/Contents/Resources/index.html" <<'HTML'
   const requests=[]
   call=async(action,args)=>action==='codexTarget'?{chats:linkedChats}:requests.push({action,...args})
   const originalChats=linkedChats
+  const initialFolder=taskFolder
+  taskFolder=projectRoot+'-worktrees/demo'
+  await continueTask('codex','new')
+  const launchRequest=requests.pop(), routeRequest=requests.pop()
+  if(launchRequest.folder!==taskFolder||routeRequest.op!=='route'||routeRequest.path!==taskFolder)throw Error('worktree handoff')
+  taskFolder=initialFolder
   if(document.querySelector('.toolStrip').value!=='cursor')throw Error('linked tool priority')
   const clients=['codex','cursor','claude','deepseek','qoder','trae']
   const mockChats=clients.flatMap(client=>[1,3,2].map(activity=>({

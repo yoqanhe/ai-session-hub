@@ -24,7 +24,7 @@ const sprite=Object.entries(icons).map(([name,icon])=>{
 }).join('')
 const bundle=await build({entryPoints:['desktop/markdown.mjs'],bundle:true,write:false,
   format:'iife',globalName:'chatMarkdown',target:'safari15',minify:true})
-const html=read('desktop/index.html').replace('APP_ICON',readFileSync('dist/SessionHub.png').toString('base64'))
+const html=read('desktop/index.html').replace('/* worktree panel */',()=>read('desktop/worktree.js')).replace('APP_ICON',readFileSync('dist/SessionHub.png').toString('base64'))
 const nativeControl=/<(?:select|option|datalist|details|summary)\b|(?:add|createElement)\([^)]*?['"](?:select|option|datalist|details|summary)['"]\s*\)|<input[^>]+type=['"](?!text['"])/i
 if(nativeControl.test(html) || !css.includes('-webkit-appearance:none'))
   throw Error('Use custom controls from desktop/index.html and reset native WebKit appearance')

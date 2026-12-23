@@ -153,3 +153,7 @@ Cursor stop 和 Codex Stop 从标准输入读取工作区和聊天 ID，只更�
 - [安装及卸载](docs/INSTALL.md) · [开发、测试与打包](docs/DEVELOPMENT.md)
 - [贡献指南](CONTRIBUTING.md) · [变更记录](CHANGELOG.md) · [安全报告](SECURITY.md)
 - 项目源码采用 [MIT 许可证](LICENSE)。第三方组件请参阅[许可声明](THIRD_PARTY_NOTICES.md)。
+
+### Git Worktree 管理
+
+选择主仓库根目录，打开「工作区」，发现已有检出、创建分支并绑定任务。支持在六个客户端中打开指定目录的任务、跨目录同步聊天、查看变更、初始化环境、分路径暂存、提交、拉取、推送、冲突预检、合并及安全清理。仅显式纳管的目录共享主项目任务库。参见[操作指南](desktop/guide.md#git-工作区管理)。

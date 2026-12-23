@@ -182,7 +182,7 @@ export async function sync(db, workspace, native, linkTask) {
           skipped.push(path.basename(path.dirname(file)))
           continue
         }
-        if(!data&&!['cursor','codex'].includes(provider))continue
+        if(!data&&(!['cursor','codex'].includes(provider)||db.prepare('SELECT path FROM chat_paths WHERE file=?').get(file)?.path!==workspace))continue
         if (native && data?.id !== native) continue
         const latest = fs.statSync(file)
         if (latest.size !== stat.size || latest.mtimeMs !== stat.mtimeMs)
@@ -197,6 +197,7 @@ export async function sync(db, workspace, native, linkTask) {
               stamp,
               stat.mtimeMs,
             )
+            db.prepare('INSERT OR REPLACE INTO chat_paths VALUES(?,?)').run(file,workspace)
             if(data.title)db.prepare('INSERT OR REPLACE INTO chat_titles VALUES(?,?)').run(file,data.title)
             data.messages.forEach((m, i) =>
               add.run(file, i, m.role, m.body, m.time),

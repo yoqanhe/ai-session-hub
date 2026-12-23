@@ -88,6 +88,18 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.isFileURL == true,
               let body = message.body as? [String:Any], let id = body["id"] as? Int,
               let action = body["action"] as? String, var args = body["args"] as? [String:Any] else { return }
+        if action == "openFolder", let folder = args["folder"] as? String, folder.hasPrefix("/") {
+            let url = URL(fileURLWithPath:folder,isDirectory:true)
+            if args["terminal"] as? Bool == true, let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier:"com.apple.Terminal") {
+                NSWorkspace.shared.open([url],withApplicationAt:terminal,configuration:NSWorkspace.OpenConfiguration()) { _,err in
+                    self.reply(id,Data((err?.localizedDescription ?? "true").utf8),err != nil)
+                }
+            } else {
+                let ok = NSWorkspace.shared.open(url)
+                reply(id,Data((ok ? "true" : "打开目录失败").utf8),!ok)
+            }
+            return
+        }
         if action == "openLink" {
             guard let value = args["url"] as? String, let url = URL(string:value),
                   ["https","http"].contains(url.scheme?.lowercased() ?? ""),
@@ -121,7 +133,7 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
             return
         }
         if action == "continueTask" || action == "copyCommand" {
-            guard let handoff = Handoff(args, workspace: workspace) else {
+            guard let handoff = Handoff(args, workspace: args["folder"] as? String ?? workspace) else {
                 reply(id,Data("恢复参数无效，请刷新任务".utf8),true)
                 return
             }
@@ -179,7 +191,7 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
             return
         }
         if !["hooks","setup","projects"].contains(action) {
-            guard !workspace.isEmpty, ["list","sync","context","chatSnapshot","resumePreview","codexTarget","resume","bind","unbind","preview","archive","create","importChat","portable","rename","delete","checkpoint","search"].contains(action) else {
+            guard !workspace.isEmpty, ["worktree","list","sync","context","chatSnapshot","resumePreview","codexTarget","resume","bind","unbind","preview","archive","create","importChat","portable","rename","delete","checkpoint","search"].contains(action) else {
                 reply(id,Data("请先选择项目".utf8),true)
                 return
             }
@@ -192,6 +204,11 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
                 let p = Process(), stdin = Pipe(), stdout = Pipe()
                 p.executableURL = runtime.appendingPathComponent("node")
                 p.arguments = ["--no-warnings",runtime.appendingPathComponent("hub.mjs").path,action,["sync","hooks","setup","projects"].contains(action) ? "-" : "--cached"]
+                if action == "worktree" {
+                    var env = ProcessInfo.processInfo.environment
+                    env["PATH"] = runtime.path + ":/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+                    p.environment = env
+                }
                 p.standardInput = stdin
                 p.standardOutput = stdout
                 p.standardError = stdout

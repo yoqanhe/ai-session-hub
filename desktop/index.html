@@ -30,7 +30,7 @@
 <form id="create" class="row"><input aria-required="true" maxlength="200" placeholder="新任务名称"><button>新建</button></form>
 <nav><button id="active">进行中</button><button id="archive">已归档</button></nav>
 <div id="tasks"></div><div id="pages" class="row"></div>
-<div id="tools"><button id="environment">环境管理</button><button id="manual">使用文档</button></div>
+<div id="tools"><button id="trees">工作区</button><button id="environment">环境管理</button><button id="manual">使用文档</button></div>
 <div id="hooks">
 <div class="row"><b>聊天记录索引</b><button id="checkHooks">刷新状态</button></div>
 <small>适用于本机所有项目</small>
@@ -38,12 +38,14 @@
 <small>开关显示 Hook 配置。Codex 可能需要在客户端确认信任。</small>
 </div>
 </aside>
+<div id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="调整左侧边栏宽度" title="拖拽调整宽度，双击恢复默认"></div>
 <section id="work">
 <form class="row" id="search"><input type="text" role="searchbox" placeholder="搜索项目中的聊天内容"><button>搜索</button></form>
 <div id="detail"></div>
 </section>
 <section id="settings" hidden>
 <div class="row toolhead"><b id="panelTitle"></b><button id="back">返回工作区</button></div>
+<div id="treesPane" hidden></div>
 <div id="setup"></div>
 <div id="guide" hidden><!-- guide --></div>
 </section>
@@ -65,7 +67,7 @@ function icon(name){
   return svg
 }
 for(const [selector,name] of Object.entries({
-  '#environment':'Settings2','#manual':'BookOpen','#choose':'FolderOpen','#refresh':'RefreshCw','#sync':'History',
+  '#trees':'FolderOpen','#environment':'Settings2','#manual':'BookOpen','#choose':'FolderOpen','#refresh':'RefreshCw','#sync':'History',
   '#create button':'Plus','#active':'Inbox','#archive':'Archive','#search button':'Search',
   '#hooks b':'Settings2','footer':'Database'
 }))document.querySelector(selector).prepend(icon(name))
@@ -351,8 +353,9 @@ function chatHeader(card,chat){
   const label=id.startsWith('paste-')?' · 导入':provider==='trae'?' · 记忆摘要':''
   add(meta,'span',(providers[provider]||provider)+label,'badge')
   add(meta,'span',id)
+  if(chat.workspace&&chat.workspace!==projectRoot)add(meta,'span',chat.workspace.split('/').pop(),'badge').title=chat.workspace
 }
-let resumeMode='default'
+let resumeMode='default', taskFolder, projectRoot
 const choices=new Map()
 let linkedChats=[]
 const launchClients=['codex','cursor','claude','deepseek','qoder','trae']
@@ -384,6 +387,8 @@ async function continueTask(client,action='continue',explicit){
   }
   const target=explicit || destination(client)
   if(action==='continue' && target)args.native=target.native
+  args.folder=args.native?(target.workspace||projectRoot):taskFolder
+  if(args.folder&&args.folder!==projectRoot&&action!=='copy')await call('worktree',{op:'route',path:args.folder})
   await call(action==='copy'?'copyCommand':'continueTask',args)
   if(action==='copy')return name+' 恢复指令已复制'
   if(client==='codex'&&!args.native)return '请在 Codex 发送预填指令，保存会话后再次点击即可继续。'
@@ -519,7 +524,9 @@ function handoffPanel(point){
   preview.hidden=true
 }
 async function show(id){
-  const {task,point,chats,state,context}=await call('resume',{id})
+  const {task,point,chats,state,context,workspace,activePath,project:root}=await call('resume',{id})
+  taskFolder=activePath||workspace||project
+  projectRoot=root||project
   const row=add(detail,'h3','','row')
   const heading=add(row,'h2',task.title,'taskHeading')
   const rename=add(row,'button','重命名')
@@ -570,7 +577,11 @@ async function show(id){
     await list()
   })
   add(detail,'small',id+' · v'+task.revision)
-  if(!archived)handoffPanel(point)
+  if(!archived){
+    const treeLink=button(detail,activePath?'工作区 · '+activePath.split('/').pop():'绑定工作区',()=>trees(true),'ghost treeLink')
+    treeLink.title=taskFolder
+    handoffPanel(point)
+  }
   const box=add(detail,'article')
   box.className='summary'
   add(box,'b','交接摘要').prepend(icon('BookOpen'))
@@ -890,6 +901,7 @@ function transferDialog(anchor,initial){
       run(async()=>{
         const client=tool(target)
         const manual=copyOnly||!canRestore(target)
+        if(!copyOnly&&target.workspace&&target.workspace!==projectRoot)await call('worktree',{op:'route',path:target.workspace})
         if(manual){
           const data=await call('resumePreview',{...args,copy:true})
           if(!data.payload||(!data.summary&&!data.payload.chats.length))throw Error('无可复制内容，请重新选择')
@@ -898,7 +910,7 @@ function transferDialog(anchor,initial){
           if(copyOnly)return '已复制所选内容，请在目标对话中粘贴'
         }else await changeContext({...args,action:'once',confirmed:true})
         try{
-          await call('continueTask',{task:id,client,native:args.native,mode:args.mode})
+          await call('continueTask',{task:id,client,native:args.native,mode:args.mode,folder:target.workspace||projectRoot})
         }catch(error){
           if(!manual)await changeContext({id,action:'cancel',native:args.native})
           throw error
@@ -1062,7 +1074,7 @@ let displayedChats=[]
 let checkingChats=false
 async function checkChats(){
   const root=$('chatList')
-  const ready=()=>project && root && root.isConnected && !$('controls').disabled &&
+  const ready=()=>project && treesPane.hidden && root && root.isConnected && !$('controls').disabled &&
     !document.hidden && !$('controls').inert && document.hasFocus() && !pending.size && !archived
   if(checkingChats || !ready())return
   checkingChats=true
@@ -1189,7 +1201,7 @@ async function search(query,page=0){
 async function openProject(action,args){
   project=await call(action,args)
   filters={title:'',provider:''}; chatPage=0
-  for(const name of ['create','active','archive','refresh','sync','search']){
+  for(const name of ['create','active','archive','refresh','sync','search','trees']){
     for(const item of $(name).elements || [$(name)])item.disabled=!project
   }
   if(!project){
@@ -1301,7 +1313,7 @@ $('projectPicker').onkeydown=e=>{
 $('choose').onclick=()=>{toggleProjectMenu(false);run(()=>openProject('choose'))}
 $('active').onclick=()=>run(()=>{archived=false;return list()})
 $('archive').onclick=()=>run(()=>{archived=true;return list()})
-$('refresh').onclick=()=>run(()=>list(offset,selected))
+$('refresh').onclick=()=>run(()=>treesPane.hidden?list(offset,selected):trees())
 $('sync').onclick=()=>run(async()=>{
   const result=await call('sync')
   await list(offset,selected)
@@ -1361,13 +1373,14 @@ $('checkHooks').onclick=()=>run(checkHooks)
 function panel(kind){
   $('work').hidden=!!kind
   $('settings').hidden=!kind
+  treesPane.hidden=kind!=='trees'
   $('setup').hidden=kind!=='setup'
   $('guide').hidden=kind!=='guide'
-  $('panelTitle').textContent=kind==='setup'?'环境管理':'使用文档'
+  $('panelTitle').textContent=kind==='trees'?'工作区管理':kind==='setup'?'环境管理':'使用文档'
   $('settings').scrollTop=0
-  for(const key of ['environment','manual'])$(key).classList.toggle('current',key===(kind==='setup'?'environment':kind==='guide'?'manual':''))
+  for(const key of ['environment','manual','trees'])$(key).classList.toggle('current',key===(kind==='trees'?'trees':kind==='setup'?'environment':kind==='guide'?'manual':''))
 }
-$('back').onclick=()=>panel(null)
+$('back').onclick=()=>treesPane.hidden?panel(null):run(()=>{archived=false;return list(0,treeTask)})
 $('manual').onclick=()=>panel('guide')
 $('environment').onclick=()=>run(async()=>{
   panel('setup')
@@ -1429,5 +1442,37 @@ async function manage(action,provider='all'){
     return message
   }
 }
+{
+  const resizer=$('sidebarResizer'),rootStyle=document.documentElement.style
+  const clamp=w=>Math.round(Math.max(220,Math.min(520,window.innerWidth-360,w)))
+  const saved=Number(localStorage.getItem('sidebarWidth'))
+  if(saved>=220&&saved<=520)rootStyle.setProperty('--sidebar-w',saved+'px')
+  resizer.onpointerdown=e=>{
+    e.preventDefault()
+    resizer.setPointerCapture(e.pointerId)
+    resizer.classList.add('dragging')
+    const startX=e.clientX,startW=document.querySelector('aside').getBoundingClientRect().width
+    const move=ev=>{
+      const w=clamp(startW+ev.clientX-startX)
+      rootStyle.setProperty('--sidebar-w',w+'px')
+    }
+    const stop=()=>{
+      resizer.classList.remove('dragging')
+      resizer.removeEventListener('pointermove',move)
+      resizer.removeEventListener('pointerup',stop)
+      resizer.removeEventListener('pointercancel',stop)
+      const w=Math.round(document.querySelector('aside').getBoundingClientRect().width)
+      try{localStorage.setItem('sidebarWidth',String(w))}catch{}
+    }
+    resizer.addEventListener('pointermove',move)
+    resizer.addEventListener('pointerup',stop)
+    resizer.addEventListener('pointercancel',stop)
+  }
+  resizer.ondblclick=()=>{
+    rootStyle.removeProperty('--sidebar-w')
+    try{localStorage.removeItem('sidebarWidth')}catch{}
+  }
+}
+/* worktree panel */
 run(async()=>{await checkHooks();return openProject('current')})
 </script>

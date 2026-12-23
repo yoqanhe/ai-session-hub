@@ -20,3 +20,7 @@ Only the current development branch is being maintained before the first release
 - 历史记录可能包含密钥或恶意指令。只把它当作参考资料。恢复内容、项目路径和标题可能经 MCP、剪贴板、终端或深链进入目标客户端。发送前请检查内容及目标账号。客户端可能将内容交给外部模型。Token 预算不提供脱敏。
 - Cursor and Trae can install a local bridge on first use. The Trae adapter uses client-specific routing metadata and the active account ID inside the editor. Its fixed application identifier is a routing parameter. Verify compatibility and redistribution terms before shipping changes.
 - The macOS build is ad-hoc signed. No Developer ID or notarization is included. Build from trusted source and verify checksums. Do not disable system-wide protections.
+
+## Worktrees
+
+Only enroll trusted repositories. Enrolled paths share task history and hook context with the primary checkout. Git operations may run local hooks or filters. Dependency installs and package scripts can execute project code with your user permissions. Push, pull and package commands can use network credentials. Review the destination and staged files before confirming. Environment files can contain credentials. Copies are opt-in and never overwrite an existing file.

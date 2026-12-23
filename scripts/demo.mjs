@@ -17,6 +17,17 @@ function demo(){
     const rows=chats.filter(c=>(!args.provider||c.native.startsWith(args.provider+':'))&&c.title.includes(args.title||''))
     switch(action){
       case 'current':return '/demo/star-atlas'
+      case 'worktree':{
+        const main='/demo/star-atlas'
+        const branches=['main','feature/maps','feature/favorites']
+        if(args.op==='list')return {main,branches,tasks,chats,trees:branches.map((branch,i)=>({
+          branch,path:i?main+'-worktrees/'+branch.replace('/','-'):main,head:'a7bc90f2',tracking:'## '+branch,
+          available:true,managed:i!==2,tasks:i===1?[{session:tasks[0].id,active:1}]:[],
+          count:i===1?1:0,files:i===1?[' M src/maps.ts']:[]
+        }))}
+        if(args.op==='inspect')return {log:'a7bc90f2 2026-05-12 离线地图缓存',diff:args.path.endsWith('-maps')?'-const retries = 1\n+const retries = 3':'',staged:''}
+        break
+      }
       case 'hooks':if(args.action==='status')return {installed:['cursor','codex'].includes(args.provider)};break
       case 'setTheme':return true
       case 'list':return {sessions:args.archived?[]:tasks,chats:rows}

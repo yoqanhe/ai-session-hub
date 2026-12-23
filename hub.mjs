@@ -8,7 +8,18 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { z } from 'zod'
-import { sync } from './history.mjs'
+import { sync as indexChats } from './history.mjs'
+import {treeSchema,projectFor,managedPaths,worktree} from './worktree.mjs'
+
+async function sync(db,workspace,native,task){
+  const result={changed:0,skipped:[]}
+  for(const path of db.projectPaths??[workspace]){
+    const row=await indexChats(db,path,native,task)
+    result.changed+=row.changed
+    result.skipped.push(...row.skipped)
+  }
+  return result
+}
 
 process.umask(0o077)
 const root = process.env.HUB_HOME || join(homedir(), '.ai-session-hub')
@@ -35,6 +46,7 @@ function open(workspace) {
       agent TEXT, summary TEXT, state TEXT, created INTEGER, PRIMARY KEY(session,revision));
   `)
   schema(db)
+  treeSchema(db)
   // One connection per request. Check each path once, even for long transcripts.
   // Missing files are hidden, never purged (moves and unavailable volumes can be temporary).
   const visibility = new Map()
@@ -121,9 +133,18 @@ const actions = {
 }
 
 async function execute(name, args, cached = false) {
-  const workspace = realpathSync(args.workspace)
-  const db = open(workspace)
+  const requested=realpathSync(args.workspace)
+  const project=projectFor(requested,dbFile)
+  const db=open(project)
   try {
+    if(name==='worktree'){
+      const result=worktree(db,project,args,dbFile)
+      if(args.op==='list')result.chats=chatList(db,{linkedOnly:true}).map(({native,session,workspace,title})=>({native,session,workspace,title}))
+      return result
+    }
+    const paths=db.projectPaths=cached&&['list','chatSnapshot','search','preview','rename','archive','delete','create','unbind','bind'].includes(name)
+      ?[project]:managedPaths(db,project)
+    let workspace=requested
     let { id, native, revision } = args
     if (name === 'resume' && !id) {
       const active = db.prepare('SELECT id FROM sessions WHERE archived=0 LIMIT 2').all()
@@ -190,6 +211,11 @@ async function execute(name, args, cached = false) {
         .all(args.query, args.query, id ?? null, id ?? null, args.offset)
     const task = db.prepare('SELECT * FROM sessions WHERE id=?').get(id)
     if (!task) throw Error('Unknown task in this workspace')
+    const activePath=db.prepare('SELECT path FROM task_trees WHERE session=? AND active=1').get(id)?.path
+    const targetNative=name==='resumePreview'?native:args.exclude
+    const original=targetNative&&db.prepare('SELECT path FROM chat_paths JOIN visible_sources USING(file) WHERE native=? ORDER BY modified DESC LIMIT 1').get(targetNative)?.path
+    if(original&&paths.includes(original))workspace=original
+    else if(requested===project&&activePath&&paths.includes(activePath)&&cached)workspace=activePath
     if (name === 'delete') {
       db.exec('BEGIN IMMEDIATE')
       try {
@@ -348,6 +374,8 @@ async function execute(name, args, cached = false) {
       WHERE native=? ORDER BY modified DESC,seq DESC LIMIT 5`)
     return {
       workspace,
+      activePath,
+      project,
       task,
       point,
       state,
@@ -364,6 +392,9 @@ async function execute(name, args, cached = false) {
 
 const [command, raw, ...rest] = process.argv.slice(2)
 if (raw === '--cached') {
+  const optional=z.string().max(4096).optional()
+  actions.worktree=['Manage local checkouts',{op:field,path:optional,id:optional,branch:optional,head:optional,
+    name:optional,message:optional,base:optional,to:optional,toHead:optional,toBranch:optional,title:z.string().max(200).optional(),confirmed:z.boolean().optional()}]
   const filter=z.object({unit:z.enum(['messages','turns']).optional(),summary:z.boolean(),sources:z.array(z.object({native:field,limit:z.number().int().min(1).max(100)}))}).optional()
   actions.context=['Configure local handoff',{id,filter,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
     confirmed:z.boolean().default(false),members:z.array(field).default([]),mode:z.enum(['lite','default','full']).default('default')}]
@@ -417,8 +448,9 @@ if (command === 'projects' && raw === '-') {
     const match=target(raw,event,true)
     if(match){
       const workspace=realpathSync(match.workspace)
-      if(statSync(dbFile(workspace),{throwIfNoEntry:false})?.isFile()){
-        const db=open(workspace)
+      const project=projectFor(workspace,dbFile)
+      if(statSync(dbFile(project),{throwIfNoEntry:false})?.isFile()){
+        const db=open(project)
         try{
           const text=await promptContext(db,match.native,(id,mode,exclude,filter)=>
             execute('portable',{workspace,id,mode,exclude,filter},true))
@@ -436,7 +468,7 @@ if (command === 'projects' && raw === '-') {
     const match = target(raw,input)
     if (match) {
       const workspace = realpathSync(match.workspace)
-      const db = open(workspace)
+      const db = open(projectFor(workspace,dbFile))
       try { await sync(db, workspace, match.native) } finally { db.close() }
     }
   } catch (error) { console.error('Hub sync skipped:', error.code || error.name) }

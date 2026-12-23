@@ -31,19 +31,19 @@ function indexNames(root) {
   return names
 }
 
-export function chatList(db, { id, offset = 0, title = "", provider } = {}) {
+export function chatList(db, { id, linkedOnly, offset = 0, title = "", provider } = {}) {
   const rows = db.prepare(`
     WITH latest AS (
       SELECT native, file, modified, row_number() OVER (
         PARTITION BY native ORDER BY modified DESC, file
       ) AS rank FROM visible_sources
     )
-    SELECT native,session,modified,(SELECT title FROM chat_titles WHERE file=s.file) AS savedTitle,
+    SELECT native,session,modified,(SELECT path FROM chat_paths WHERE file=s.file) AS workspace,(SELECT title FROM chat_titles WHERE file=s.file) AS savedTitle,
       (SELECT substr(body,1,100) FROM messages WHERE file=s.file AND role='user'
        ORDER BY seq LIMIT 1) AS preview
     FROM latest s LEFT JOIN bindings USING(native)
-    WHERE rank=1 AND (? IS NULL OR session=?)
-  `).all(id ?? null,id ?? null)
+    WHERE rank=1 AND (?=0 OR session IS NOT NULL) AND (? IS NULL OR session=?)
+  `).all(Number(!!linkedOnly),id ?? null,id ?? null)
   if (!rows.length) return rows
 
   const root = process.env.CODEX_HOME || join(homedir(),'.codex')
@@ -77,7 +77,7 @@ export function chatList(db, { id, offset = 0, title = "", provider } = {}) {
     codex?.db.close()
   }
   rows.sort((a,b)=>b.activity-a.activity || a.native.localeCompare(b.native))
-  if (id) return rows
+  if (id||linkedOnly) return rows
   const query = title.trim().toLowerCase()
   return rows.filter(row =>
     (!provider || row.native.startsWith(provider + ':')) &&

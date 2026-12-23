@@ -81,3 +81,7 @@ Use `$session resume TASK_ID` in Codex or `/session resume TASK_ID` in Cursor. O
 The default cap is 4096 estimated tokens per resume response. Set `HUB_TOKEN_BUDGET` for the service or lower it with `--budget` (minimum 256). The cap excludes other calls, model responses and protocol overhead. Check `budget.truncated` before assuming the full history is present.
 
 [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+### Git worktrees
+
+Open the main checkout and choose **工作区**. Create or enroll a linked checkout, bind a task and launch a client in that directory. Enrolled checkouts share the task database. Existing chats retain their original directory. The desktop offers change previews, package setup, staging, commits, fast-forward pulls, pushes, merge checks and cleanup. Removing a checkout keeps its branch and chat history. See the [desktop guide](desktop/guide.md).
