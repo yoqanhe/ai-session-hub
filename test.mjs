@@ -150,7 +150,7 @@ test('Cursor ↔ Codex handoff over stdio MCP', async (t) => {
   }
   const cli=fileURLToPath(new URL('./hub.mjs',import.meta.url))
   const draft=execFileSync(process.execPath,[cli,'resume','--cached'],{
-    input:JSON.stringify({workspace,id}),env:{...process.env,HUB_HOME:join(base,'data')},encoding:'utf8'})
+    input:JSON.stringify({workspace,id}),env:{...process.env,HUB_HOME:join(base,'data'),HUB_CURSOR_ROOT:join(base,'cursor')},encoding:'utf8'})
   assert.equal(JSON.parse(draft).point.summary,summary.trim())
   assert.equal(JSON.parse(draft).chats.find(c=>c.native==='cursor:a').messages.length,5)
   const out=execFileSync(process.execPath,[cli,'resume','--lite',id,'--budget','1000'],{
@@ -637,6 +637,9 @@ test('Worktree lifecycle shares tasks and filtered chats and protects local chan
   run('sync')
   const chats=run('resume',{id},path).chats
   assert.deepEqual(chats.map(c=>c.workspace).sort(),[main,path].sort())
+  assert.deepEqual(run('list',{project:path.split('/').pop().toUpperCase()}).chats.map(c=>c.native),['cursor:example'])
+  assert.deepEqual(run('list',{project:path}).chats.map(c=>c.native),['cursor:example'])
+  assert.deepEqual(run('list',{project:'non-existent-project'}).chats,[])
   const handoff=run('resumePreview',{id,native:'codex:main',mode:'full',copy:true,filter:{summary:false,sources:[{native:'cursor:example',limit:1}]}})
   assert.equal(handoff.payload.workspace,main)
   assert.equal(handoff.payload.chats[0].native,'cursor:example')
@@ -685,4 +688,63 @@ test('Worktree lifecycle shares tasks and filtered chats and protects local chan
   assert.equal(git(main,'rev-parse','HEAD'),target.head)
   assert.equal(git(main,'status','--porcelain'),'')
   assert.equal(run('resume',{id}).workspace,ext)
+})
+
+test('hides archived and deleted Cursor and Codex chats while keeping active and pasted chats', t => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hub-hide-')))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const workspace = join(base, 'repo')
+  const cursorDir = join(base, 'cursor', workspace.slice(1).replaceAll('/', '-'), 'agent-transcripts')
+  const codexHome = join(base, 'codex')
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(cursorDir, { recursive: true })
+  mkdirSync(join(codexHome, 'sessions'), { recursive: true })
+  mkdirSync(join(codexHome, 'archived_sessions'), { recursive: true })
+
+  for (const id of ['cur-active', 'cur-archived', 'cur-deleted']) {
+    writeFileSync(join(cursorDir, `${id}.jsonl`), JSON.stringify({ role: 'user', message: { content: id } }))
+  }
+  for (const [dir, id] of [['sessions', 'cdx-active'], ['sessions', 'cdx-archived'], ['sessions', 'cdx-deleted'], ['archived_sessions', 'cdx-folder-archived']]) {
+    writeFileSync(join(codexHome, dir, `rollout-${id}.jsonl`),
+      JSON.stringify({ type: 'session_meta', payload: { id, cwd: workspace } }) + '\n' +
+      JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: id } }))
+  }
+
+  const cursorDb = new DatabaseSync(join(base, 'state.vscdb'))
+  cursorDb.exec(`CREATE TABLE composerHeaders(composerId TEXT, value TEXT, lastUpdatedAt INTEGER, isArchived INTEGER);
+    INSERT INTO composerHeaders VALUES('cur-active','{"name":"Cursor 活跃"}',100,0);
+    INSERT INTO composerHeaders VALUES('cur-archived','{"name":"Cursor 已归档"}',200,1);`)
+  cursorDb.close()
+
+  const codexDb = new DatabaseSync(join(codexHome, 'state_5.sqlite'))
+  codexDb.exec(`CREATE TABLE threads(id TEXT, name TEXT, title TEXT, updated_at INTEGER, archived INTEGER);
+    INSERT INTO threads VALUES('cdx-active','Codex 活跃','Codex 活跃',100,0);
+    INSERT INTO threads VALUES('cdx-archived','Codex 已归档','Codex 已归档',200,1);
+    INSERT INTO threads VALUES('cdx-folder-archived','Codex 目录归档','Codex 目录归档',300,0);`)
+  codexDb.close()
+
+  const env = {
+    ...process.env,
+    HUB_HOME: join(base, 'data'),
+    HUB_CURSOR_ROOT: join(base, 'cursor'),
+    HUB_CURSOR_DB: join(base, 'state.vscdb'),
+    CODEX_HOME: codexHome,
+  }
+  const cli = fileURLToPath(new URL('./hub.mjs', import.meta.url))
+  const run = (cmd, payload = {}) => JSON.parse(execFileSync(process.execPath,
+    cmd === 'sync' ? [cli, cmd] : [cli, cmd, '--cached'], {
+    cwd: workspace, input: JSON.stringify({ workspace, ...payload }), env, encoding: 'utf8',
+  }))
+
+  run('sync')
+  run('importChat', { provider: 'cursor', title: '手动粘贴', body: 'hello' })
+  const natives = run('list').chats.map(c => c.native)
+  assert.ok(natives.includes('cursor:cur-active'))
+  assert.ok(natives.includes('codex:cdx-active'))
+  assert.ok(natives.some(n => n.startsWith('cursor:paste-')))
+  assert.ok(!natives.includes('cursor:cur-archived'))
+  assert.ok(!natives.includes('cursor:cur-deleted'))
+  assert.ok(!natives.includes('codex:cdx-archived'))
+  assert.ok(!natives.includes('codex:cdx-deleted'))
+  assert.ok(!natives.includes('codex:cdx-folder-archived'))
 })

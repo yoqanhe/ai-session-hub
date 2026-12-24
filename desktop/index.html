@@ -202,9 +202,9 @@ function pager(parent,start,size,more,go){
   if(more)button(parent,'下一页',()=>go(start+size))
 }
 const detail=$('detail')
-let filters={title:'',provider:''}, chatPage=0
+let filters={title:'',project:'',provider:''}, chatPage=0
 function filterArgs(){
-  return {title:filters.title,provider:filters.provider || undefined}
+  return {title:filters.title,project:filters.project || undefined,provider:filters.provider || undefined}
 }
 let dismissPopup=()=>{}
 function taskPopup(anchor,t,position,operation,custom){
@@ -1140,7 +1140,7 @@ function chatForm(root){
   button(importer,'导入到项目',async()=>{
     if(!title.value.trim()||!body.value.trim())throw Error('请填写会话标题和内容')
     await call('importChat',{provider:provider.value,title:title.value,body:body.value})
-    filters={title:'',provider:provider.value}
+    filters={title:'',project:'',provider:provider.value}
     await chats(0)
     return '已导入项目聊天，可预览并关联到任务'
   },'primary')
@@ -1149,12 +1149,16 @@ function chatForm(root){
   input.setAttribute('role','searchbox')
   input.placeholder='按会话标题搜索'
   input.value=filters.title
+  const projectInput=add(form,'input')
+  projectInput.setAttribute('role','searchbox')
+  projectInput.placeholder='按项目名或路径过滤'
+  projectInput.value=filters.project
   const source=segments(form,'会话来源',{'':'全部',...providers},filters.provider,apply)
   add(form,'button','搜索','primary')
   const reset=add(form,'button','重置')
   reset.type='button'
   function apply(){
-    filters={title:input.value.trim(),provider:source.value}
+    filters={title:input.value.trim(),project:projectInput.value.trim(),provider:source.value}
     return run(async()=>{
       const focused=form.querySelector('[role=radio]:focus')
       await chats(0)
@@ -1162,10 +1166,10 @@ function chatForm(root){
     })
   }
   form.onsubmit=e=>{e.preventDefault();apply()}
-  reset.onclick=()=>{input.value='';source.choose('');apply()}
+  reset.onclick=()=>{input.value='';projectInput.value='';source.choose('');apply()}
 }
 function chatResults(root,items,page){
-  if(!items.length)add(root,'p',page||filters.title||filters.provider?'没有匹配的会话':'暂无聊天，可点击「同步历史」导入本机记录。')
+  if(!items.length)add(root,'p',page||filters.title||filters.project||filters.provider?'没有匹配的会话':'暂无聊天，可点击「同步历史」导入本机记录。')
   for(const c of items){
     const card=add(root,'article')
     chatHeader(card,c)
@@ -1206,7 +1210,7 @@ async function search(query,page=0){
 }
 async function openProject(action,args){
   project=await call(action,args)
-  filters={title:'',provider:''}; chatPage=0
+  filters={title:'',project:'',provider:''}; chatPage=0
   for(const name of ['create','active','archive','refresh','sync','search','trees']){
     for(const item of $(name).elements || [$(name)])item.disabled=!project
   }

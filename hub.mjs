@@ -95,6 +95,7 @@ const actions = {
     {
       archived: z.boolean().default(false),
       title: z.string().optional(),
+      project: z.string().optional(),
       provider: z.enum(clients).optional(),
       offset: z.number().int().nonnegative().default(0),
     },
@@ -186,7 +187,7 @@ async function execute(name, args, cached = false) {
       return task
     }
     if (name === 'chatSnapshot') return {
-      chats: chatList(db,args),
+      chats: chatList(db, { ...args, fallbackWorkspace: project }),
       context:args.task?contextStatus(db,args.task):null,
       linked: args.task ? chatList(db,{id:args.task}) : []
     }
@@ -197,7 +198,7 @@ async function execute(name, args, cached = false) {
             'SELECT * FROM sessions WHERE archived=? ORDER BY updated DESC LIMIT 40 OFFSET ?',
           )
           .all(Number(args.archived), args.offset),
-        chats: chatList(db, args),
+        chats: chatList(db, { ...args, fallbackWorkspace: project }),
       }
     if (name === 'search')
       return db
