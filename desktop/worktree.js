@@ -38,12 +38,29 @@ function branchSelect(parent,label,rows,current,select,placeholder='搜索'){
   filter.setAttribute('aria-label',placeholder)
   const list=add(menu,'div','','treeSelectList')
   let selectedValue=current
+  const positionMenu=()=>{
+    const r=trigger.getBoundingClientRect()
+    const below=window.innerHeight-r.bottom-16
+    const above=r.top-16
+    menu.style.left=r.left+'px'
+    menu.style.width=r.width+'px'
+    if(below>=200||below>=above){
+      menu.style.top=(r.bottom+6)+'px'
+      menu.style.bottom=''
+      list.style.maxHeight=Math.max(120,Math.min(260,below-56))+'px'
+    }else{
+      menu.style.top=''
+      menu.style.bottom=(window.innerHeight-r.top+6)+'px'
+      list.style.maxHeight=Math.max(120,Math.min(260,above-56))+'px'
+    }
+  }
   const toggle=open=>{
     menu.hidden=!open
     trigger.setAttribute('aria-expanded',String(open))
     if(open){
       filter.value=''
       render()
+      positionMenu()
       filter.focus()
     }
   }
@@ -154,6 +171,21 @@ function paintTrees(){
       }
       extra.hidden=!open
       more.setAttribute('aria-expanded',String(open))
+      if(open){
+        const r=more.getBoundingClientRect()
+        const below=window.innerHeight-r.bottom-12
+        const above=r.top-12
+        extra.style.right=Math.max(8,window.innerWidth-r.right)+'px'
+        if(below>=260||below>=above){
+          extra.style.top=(r.bottom+6)+'px'
+          extra.style.bottom=''
+          extra.style.maxHeight=Math.max(140,Math.min(360,below))+'px'
+        }else{
+          extra.style.top=''
+          extra.style.bottom=(window.innerHeight-r.top+6)+'px'
+          extra.style.maxHeight=Math.max(140,Math.min(360,above))+'px'
+        }
+      }
     },'treeMoreBtn')
     more.setAttribute('aria-expanded','false')
     more.append(icon('ChevronDown'))
@@ -180,21 +212,23 @@ function paintTrees(){
     const args={op,path:t.path,head:t.head,branch:t.branch||'',confirmed:true}
     taskPopup(anchor,{},null,label,(box,close)=>{
       box.classList.add('treeDialog')
-      add(box,'h2',label)
-      add(box,'b',treeName(t))
-      add(box,'small',t.path)
+      const head=add(box,'div','','treeDialogHead')
+      add(head,'h2',label)
+      add(head,'b',treeName(t))
+      add(head,'small',t.path)
+      const body=add(box,'div','','treeDialogBody')
       const values={}
-      const field=(key,title,value)=>{values[key]=treeInput(box,title,value)}
+      const field=(key,title,value)=>{values[key]=treeInput(body,title,value)}
       let client='codex', existing, bindChoice
       if(['bind','unbind','archive','launch'].includes(op)){
         args.id=task.id
-        add(box,'p','任务 · '+task.title)
+        add(body,'p','任务 · '+task.title)
       }
       if(op==='create'){
         args.base=branches.includes(t.branch)?t.branch:branches[0]
-        branchSelect(box,'基础分支',branches.map(v=>[v,v]),args.base,v=>args.base=v,'搜索分支名')
+        branchSelect(body,'基础分支',branches.map(v=>[v,v]),args.base,v=>args.base=v,'搜索分支名')
         field('name','新分支名')
-        const path=add(box,'small')
+        const path=add(body,'small')
         values.name.oninput=()=>path.textContent=main+'-worktrees/'+values.name.value.trim().replaceAll('/','-')
         values.name.oninput()
         const options=[...tasks.map(x=>[x.id,x.title]),['new','同时创建任务'],['','暂不绑定']]
@@ -205,16 +239,16 @@ function paintTrees(){
           values.title.parentElement.hidden=choice!=='new'
           values.title.disabled=choice!=='new'
         }
-        branchSelect(box,'绑定任务',options,choice,pick,'搜索任务名称')
+        branchSelect(body,'绑定任务',options,choice,pick,'搜索任务名称')
         field('title','新任务名称')
         pick(choice)
-        add(box,'p','只检出已提交内容。创建后可在更多操作中初始化环境。')
+        add(body,'p','只检出已提交内容。创建后可在更多操作中初始化环境。')
       }
       if(op==='bindTask'){
         bindChoice=t.tasks.find(x=>x.active)?.session||task?.id||'new'
         const options=[...tasks.map(x=>[x.id,x.title]),['new','同时创建任务']]
         if(!options.some(([v])=>v===bindChoice))bindChoice='new'
-        branchSelect(box,'选择要关联的任务',options,bindChoice,v=>{
+        branchSelect(body,'选择要关联的任务',options,bindChoice,v=>{
           bindChoice=v
           values.title.parentElement.hidden=v!=='new'
           values.title.disabled=v!=='new'
@@ -222,11 +256,11 @@ function paintTrees(){
         field('title','新任务名称')
         values.title.parentElement.hidden=bindChoice!=='new'
         values.title.disabled=bindChoice!=='new'
-        add(box,'p','关联后，此工作区将成为该任务的默认目录。已有的其他任务绑定不会被删除，可在对应任务的工作区页解除绑定。')
+        add(body,'p','关联后，此工作区将成为该任务的默认目录。已有的其他任务绑定不会被删除，可在对应任务的工作区页解除绑定。')
       }
       if(op==='launch'){
-        const options=add(box,'div')
-        const chatBox=add(box,'div')
+        const options=add(body,'div')
+        const chatBox=add(body,'div')
         const render=()=>{
           chatBox.replaceChildren()
           const candidates=treeView.chats.filter(c=>c.session===task.id&&(c.workspace||main)===t.path&&c.native.startsWith(client+':')&&!c.native.includes(':paste-'))
@@ -235,7 +269,7 @@ function paintTrees(){
         }
         branchSelect(options,'开发工具',launchClients.map(c=>[c,providers[c]]),client,c=>{client=c;render()},'搜索开发工具')
         render()
-        add(box,'p','仅打开原会话或预填恢复指令。跨工作区同步请返回任务，选择「自定义同步」。')
+        add(body,'p','仅打开原会话或预填恢复指令。跨工作区同步请返回任务，选择「自定义同步」。')
       }
       if(op==='merge'||op==='check'){
         const checkedOut=new Set(items.map(x=>x.branch).filter(Boolean))
@@ -245,10 +279,10 @@ function paintTrees(){
           .map(b=>({value:{path:main,branch:b},label:`${b}（主仓库其他分支）`}))
         const allTargets=[...treeTargets,...branchTargets]
         const set=x=>{args.to=x.path;args.toBranch=x.branch;if(x.head)args.toHead=x.head;else delete args.toHead}
-        if(!allTargets.length){add(box,'p','没有可合并的其他本地分支或已纳管工作区。');treeButton(box,'关闭',close);return}
+        if(!allTargets.length){add(body,'p','没有可合并的其他本地分支或已纳管工作区。');const foot=add(box,'div','','treeDialogFoot');const r=add(foot,'div','','row');treeButton(r,'关闭',close);return}
         set(allTargets[0].value)
-        branchSelect(box,'将上述分支合并到',allTargets.map(x=>[x.value,x.label]),allTargets[0].value,set,'搜索目标分支')
-        add(box,'p',op==='check'?'仅进行冲突检查，不更新分支。':'检查冲突后更新目标分支，必要时创建合并提交；若合并到主仓库其他分支，完成后会自动切回主仓库原分支。')
+        branchSelect(body,'将上述分支合并到',allTargets.map(x=>[x.value,x.label]),allTargets[0].value,set,'搜索目标分支')
+        add(body,'p',op==='check'?'仅进行冲突检查，不更新分支。':'检查冲突后更新目标分支，必要时创建合并提交；若合并到主仓库其他分支，完成后会自动切回主仓库原分支。')
       }
       const notes={
         adopt:'信任此工作区后允许执行 Git 操作，聊天将纳入主项目索引。请仅纳管可信目录。',
@@ -258,13 +292,14 @@ function paintTrees(){
         remove:'将删除工作区目录。仅允许已合并至主工作区且不含本地变更或忽略文件的分支。保留分支和会话。',
         deleteBranch:'仅删除合并至主工作区且没有被检出的本地分支。',archive:'保留工作区、聊天和任务历史，关闭自动同步。'
       }
-      if(notes[op])add(box,'p',notes[op])
-      if(op==='stage'){add(box,'pre',t.files.join('\n'));field('name','输入相对路径，目录会暂存其全部变更')}
+      if(notes[op])add(body,'p',notes[op])
+      if(op==='stage'){add(body,'pre',t.files.join('\n'));field('name','输入相对路径，目录会暂存其全部变更')}
       if(op==='script')field('name','package.json 脚本名')
-      if(op==='commit'){add(box,'pre',t.files.join('\n'));field('message','提交说明')}
+      if(op==='commit'){add(body,'pre',t.files.join('\n'));field('message','提交说明')}
       if(op==='deleteBranch'||op==='remove')field('name','输入完整分支名确认')
-      const error=add(box,'small','','danger')
-      const footer=add(box,'div','','row')
+      const foot=add(box,'div','','treeDialogFoot')
+      const error=add(foot,'small','','danger')
+      const footer=add(foot,'div','','row')
       treeButton(footer,'取消',close)
       treeButton(footer,'确认'+label.replace('…',''),()=>{
         for(const [key,input] of Object.entries(values)){

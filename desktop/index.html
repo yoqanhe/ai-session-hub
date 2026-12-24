@@ -51,6 +51,7 @@
 </section>
 </main>
 </fieldset>
+<div id="toastHost" role="status" aria-live="polite"></div>
 <div id="bottomDock">
 <div id="logPanel" role="region" aria-label="执行日志" hidden>
   <div id="logResizer" role="separator" aria-orientation="horizontal" aria-label="调整日志区域高度" title="拖拽调整高度，双击恢复默认"></div>
@@ -238,7 +239,19 @@ $('logClear').onclick=()=>{logs.length=0;renderLogs()}
 $('logCopy').onclick=()=>{
   const text=logs.map(e=>`[${formatTime(e.startedAt)}] [${e.status.toUpperCase()}] ${e.label} (${e.action})${e.duration!==undefined?` ${e.duration}ms`:''}${e.args?'\n  args: '+e.args:''}${e.output?'\n  out: '+e.output:''}`).join('\n')
   if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).catch(()=>{})
-  $('status').textContent=text?'已复制执行日志':'暂无可复制的日志'
+  toast(text?'已复制执行日志':'暂无可复制的日志',text?'success':'info')
+}
+function toast(message,type='info'){
+  const text=String(message||'').trim()
+  if(!text)return
+  const host=$('toastHost')
+  if(!host)return
+  const item=add(host,'div',text,'toast '+type)
+  item.onclick=()=>item.remove()
+  setTimeout(()=>{
+    item.classList.add('out')
+    setTimeout(()=>item.remove(),180)
+  },type==='error'?4500:2800)
 }
 function call(action,args={}) {
   return new Promise((resolve,reject)=>{
@@ -290,8 +303,12 @@ async function run(fn){
   $('controls').disabled=true
   $('error').textContent=''
   $('status').textContent='处理中…'
-  try { $('status').textContent=await fn() || '本机数据库 · '+new Date().toLocaleTimeString() }
-  catch(e){$('status').textContent='';$('error').textContent=e.message}
+  try {
+    const msg=await fn()
+    $('status').textContent='本机数据库 · '+new Date().toLocaleTimeString()
+    if(msg)toast(msg,'success')
+  }
+  catch(e){$('status').textContent='本机数据库 · '+new Date().toLocaleTimeString();toast(e.message,'error')}
   finally{$('controls').disabled=false}
 }
 function add(parent,tag,text='',cls=''){
@@ -341,7 +358,7 @@ for(const [value,[label,symbol]] of Object.entries(themes)){
     try{
       await call('setTheme',{theme:value})
       displayTheme(value)
-    }catch(error){$('error').textContent=error.message}
+    }catch(error){toast(error.message,'error')}
   }
 }
 displayTheme(document.documentElement.dataset.theme || 'system')
@@ -563,7 +580,123 @@ function chatHeader(card,chat){
 let resumeMode='default', taskFolder, projectRoot
 const choices=new Map()
 let linkedChats=[]
-const launchClients=['codex','cursor','claude','deepseek','qoder','trae']
+const launchClients=['codex','cursor','claude','deepseek','qoder','trae','antigravity','kiro']
+const defaultPinned=['codex','cursor','claude','deepseek']
+let toolsExpanded=false, chatSourcesExpanded=false
+function loadClientPrefs(){
+  let order=launchClients.slice(), pinned=new Set(defaultPinned)
+  try{
+    const raw=JSON.parse(localStorage.getItem('hub.clientPrefs')||'null')
+    if(Array.isArray(raw?.order)){
+      const valid=raw.order.filter(c=>launchClients.includes(c))
+      order=[...valid,...launchClients.filter(c=>!valid.includes(c))]
+    }
+    if(Array.isArray(raw?.pinned)){
+      const validPin=raw.pinned.filter(c=>launchClients.includes(c))
+      pinned=new Set(validPin.length?validPin:defaultPinned)
+    }
+  }catch{}
+  return {order,pinned}
+}
+function saveClientPrefs(prefs){
+  try{localStorage.setItem('hub.clientPrefs',JSON.stringify({order:prefs.order,pinned:[...prefs.pinned]}))}catch{}
+}
+function orderedClients(prefs){
+  const pinnedList=prefs.order.filter(c=>prefs.pinned.has(c))
+  const otherList=prefs.order.filter(c=>!prefs.pinned.has(c))
+  return [...pinnedList,...otherList]
+}
+function openToolManager(anchor){
+  taskPopup(anchor,{},null,'固定与排序工具',(box,close)=>{
+    box.classList.add('treeDialog')
+    const head=add(box,'div','','treeDialogHead')
+    add(head,'h2','固定与排序工具')
+    add(head,'small','已固定的工具会常驻工具栏首行；未固定的工具将折叠在「更多」中。')
+    const body=add(box,'div','','treeDialogBody')
+    const listWrap=add(body,'div','','toolMgrList')
+    const renderMgr=()=>{
+      listWrap.replaceChildren()
+      const prefs=loadClientPrefs()
+      const list=orderedClients(prefs)
+      let dragIndex=-1
+      for(let i=0;i<list.length;i++){
+        const c=list[i]
+        const isPin=prefs.pinned.has(c)
+        const row=add(listWrap,'div','','toolMgrItem'+(isPin?' pinned':''))
+        row.draggable=true
+        row.ondragstart=e=>{
+          dragIndex=i
+          row.classList.add('dragging')
+          e.dataTransfer.effectAllowed='move'
+          e.dataTransfer.setData('text/plain',c)
+        }
+        row.ondragend=()=>{
+          dragIndex=-1
+          for(const el of listWrap.children)el.classList.remove('dragging','dragOver')
+        }
+        row.ondragover=e=>{
+          if(dragIndex<0||dragIndex===i)return
+          e.preventDefault()
+          e.dataTransfer.dropEffect='move'
+          row.classList.add('dragOver')
+        }
+        row.ondragleave=()=>row.classList.remove('dragOver')
+        row.ondrop=e=>{
+          e.preventDefault()
+          row.classList.remove('dragOver')
+          if(dragIndex<0||dragIndex===i)return
+          const arr=orderedClients(prefs)
+          const [moved]=arr.splice(dragIndex,1)
+          arr.splice(i,0,moved)
+          prefs.order=arr
+          saveClientPrefs(prefs); renderMgr(); renderTargets(); refreshChatSources()
+        }
+        const left=add(row,'div','','toolMgrName')
+        add(left,'span','⋮⋮','toolMgrHandle').title='拖动调整顺序'
+        add(left,'b',providers[c])
+        if(isPin)add(left,'span','已固定','badge')
+        const ops=add(row,'div','','toolMgrOps')
+        const up=add(ops,'button','↑','ghost')
+        up.type='button'; up.title='上移'; up.disabled=i===0
+        up.onclick=()=>{
+          const arr=orderedClients(prefs)
+          ;[arr[i-1],arr[i]]=[arr[i],arr[i-1]]
+          prefs.order=arr
+          saveClientPrefs(prefs); renderMgr(); renderTargets(); refreshChatSources()
+        }
+        const down=add(ops,'button','↓','ghost')
+        down.type='button'; down.title='下移'; down.disabled=i===list.length-1
+        down.onclick=()=>{
+          const arr=orderedClients(prefs)
+          ;[arr[i+1],arr[i]]=[arr[i],arr[i+1]]
+          prefs.order=arr
+          saveClientPrefs(prefs); renderMgr(); renderTargets(); refreshChatSources()
+        }
+        const pin=add(ops,'button',isPin?'取消固定':'固定',isPin?'':'primary')
+        pin.type='button'
+        pin.disabled=isPin&&prefs.pinned.size<=1
+        pin.onclick=()=>{
+          if(isPin)prefs.pinned.delete(c)
+          else prefs.pinned.add(c)
+          prefs.order=orderedClients(prefs)
+          saveClientPrefs(prefs); renderMgr(); renderTargets(); refreshChatSources()
+        }
+      }
+    }
+    renderMgr()
+    const foot=add(box,'div','','treeDialogFoot')
+    const r=add(foot,'div','','row')
+    const resetBtn=add(r,'button','恢复默认')
+    resetBtn.type='button'
+    resetBtn.onclick=()=>{
+      try{localStorage.removeItem('hub.clientPrefs')}catch{}
+      renderMgr(); renderTargets(); refreshChatSources()
+    }
+    const doneBtn=add(r,'button','完成','primary')
+    doneBtn.type='button'
+    doneBtn.onclick=close
+  })
+}
 function candidates(client){
   return linkedChats.filter(chat=>chat.native.startsWith(client+':')&&!chat.native.startsWith(client+':paste-'))
     .sort((a,b)=>b.activity-a.activity || a.native.localeCompare(b.native))
@@ -606,11 +739,19 @@ function renderTargets(){
   const bar=$('destinations')
   if(!bar)return
   bar.replaceChildren()
-  const lists=new Map(launchClients.map(client=>[client,candidates(client)]))
-  const latest=launchClients.reduce((best,client)=>
+  const prefs=loadClientPrefs()
+  const ordered=orderedClients(prefs)
+  const lists=new Map(ordered.map(client=>[client,candidates(client)]))
+  const latest=ordered.reduce((best,client)=>
     (lists.get(client)[0]?.activity??-1)>(lists.get(best)[0]?.activity??-1)?client:best)
-  const tools=segments(bar,'目标工具',Object.fromEntries(launchClients.map(c=>[c,providers[c]])),
-    chosenTools.get(selected)||latest,()=>{
+  const active=chosenTools.get(selected)||latest
+  const visible=toolsExpanded
+    ? ordered
+    : ordered.filter(c=>prefs.pinned.has(c)||c===active)
+  const hiddenCount=ordered.length-visible.length
+  const stripRow=add(bar,'div','','toolStripWrap')
+  const tools=segments(stripRow,'目标工具',Object.fromEntries(visible.map(c=>[c,providers[c]])),
+    active,()=>{
       chosenTools.set(selected,tools.value)
       showTarget()
     })
@@ -620,6 +761,16 @@ function renderTargets(){
     if(count)add(item,'span',String(count),'toolCount')
     item.setAttribute('aria-label',providers[item.value]+'，可继续 '+count+' 条对话')
   }
+  const controls=add(stripRow,'div','','toolStripActions')
+  if(hiddenCount>0||toolsExpanded){
+    const moreBtn=add(controls,'button',toolsExpanded?'收起':`更多 (${hiddenCount})`,'ghost')
+    moreBtn.type='button'
+    moreBtn.setAttribute('aria-expanded',String(toolsExpanded))
+    moreBtn.onclick=()=>{toolsExpanded=!toolsExpanded;renderTargets()}
+  }
+  const mgrBtn=add(controls,'button','固定/排序','ghost')
+  mgrBtn.type='button'
+  mgrBtn.onclick=()=>openToolManager(mgrBtn)
   const group=add(bar,'div','','destination')
   showTarget()
   function showTarget(){
@@ -675,6 +826,7 @@ function renderTargets(){
     if(client==='claude')add(group,'small',current?'使用 Claude Code CLI 续聊。':'需先启动过 Claude Code。')
     if(client==='qoder')add(group,'small',current?'使用 Qoder CLI 续聊，需能访问原会话。':'在 Qoder IDE 中预填。')
     if(client==='trae'||(current && client==='cursor'))add(group,'small','首次打开将安装本地会话扩展。')
+    if(client==='antigravity'||client==='kiro')add(group,'small','将打开项目目录并自动复制恢复指令到剪贴板，在对话中粘贴即可继续。')
   }
 }
 function handoffPanel(point){
@@ -1298,7 +1450,7 @@ async function checkChats(){
       await chats(chatPage,data,true)
     }
   }catch(error){
-    if(ready())$('status').textContent='检查聊天变化失败，请刷新重试'
+    if(ready())toast('检查聊天变化失败，请刷新重试','error')
   }finally{checkingChats=false}
 }
 window.addEventListener('focus',checkChats)
@@ -1318,6 +1470,9 @@ async function chats(page,data,keepForm=false){
     chatForm(root)
   }
   chatResults(root,items,page)
+}
+function refreshChatSources(){
+  if($('chatList'))chats(chatPage,null,false)
 }
 function chatForm(root){
   const heading=add(root,'h3','项目聊天')
@@ -1352,7 +1507,24 @@ function chatForm(root){
   projectInput.setAttribute('role','searchbox')
   projectInput.placeholder='按项目名或路径过滤'
   projectInput.value=filters.project
-  const source=segments(form,'会话来源',{'':'全部',...providers},filters.provider,apply)
+  const prefs=loadClientPrefs()
+  const ordered=[...orderedClients(prefs),'other']
+  const visibleSources=chatSourcesExpanded
+    ? ordered
+    : ordered.filter(c=>prefs.pinned.has(c)||c===filters.provider)
+  const hiddenSources=ordered.length-visibleSources.length
+  const sourceWrap=add(form,'div','','chatSourceRow')
+  const source=segments(sourceWrap,'会话来源',{'':'全部',...Object.fromEntries(visibleSources.map(c=>[c,providers[c]]))},filters.provider,apply)
+  const sourceOps=add(sourceWrap,'div','','toolStripActions')
+  if(hiddenSources>0||chatSourcesExpanded){
+    const moreBtn=add(sourceOps,'button',chatSourcesExpanded?'收起':`更多 (${hiddenSources})`,'ghost')
+    moreBtn.type='button'
+    moreBtn.setAttribute('aria-expanded',String(chatSourcesExpanded))
+    moreBtn.onclick=()=>{chatSourcesExpanded=!chatSourcesExpanded;chats(chatPage,null,false)}
+  }
+  const mgrBtn=add(sourceOps,'button','固定/排序','ghost')
+  mgrBtn.type='button'
+  mgrBtn.onclick=()=>openToolManager(mgrBtn)
   add(form,'button','搜索','primary')
   const reset=add(form,'button','重置')
   reset.type='button'
@@ -1458,7 +1630,7 @@ async function loadProjectOptions(){
     ])
     projectCache={recent:Array.isArray(recent)?recent:[],discovered:Array.isArray(discovered)?discovered:[]}
     if(!projectMenu.hidden)renderProjectMenu()
-  }catch(error){$('error').textContent=error.message}
+  }catch(error){toast(error.message,'error')}
 }
 function renderProjectMenu(){
   projectList.replaceChildren()
@@ -1500,7 +1672,7 @@ function renderProjectMenu(){
           call('removeProject',{path:item.path}).then(list=>{
             projectCache.recent=Array.isArray(list)?list:[]
             renderProjectMenu()
-          }).catch(err=>{$('error').textContent=err.message})
+          }).catch(err=>{toast(err.message,'error')})
         }
       }
     }
@@ -1540,7 +1712,7 @@ $('create').onsubmit=e=>{
 }
 $('search').onsubmit=e=>{e.preventDefault();run(()=>search($('search').elements[0].value.trim()))}
 const hookClients={cursor:'Cursor',codex:'Codex',claude:'Claude Code',qoder:'Qoder'}
-const providers={...hookClients,deepseek:'DeepSeek',trae:'Trae',other:'其他'}
+const providers={...hookClients,deepseek:'DeepSeek',trae:'Trae',antigravity:'Antigravity',kiro:'Kiro',other:'其他'}
 function displayHook(provider,status){
   const toggle=$(provider)
   const label=$(provider+'State')
@@ -1556,7 +1728,7 @@ async function checkHooks(){
     try { displayHook(provider,await call('hooks',{provider,action:'status'})) }
     catch(e){displayHook(provider,null);failures.push(providers[provider]+' '+e.message)}
   }
-  $('error').textContent=failures.join(' ')
+  toast(failures.join(' '),'error')
 }
 for(const [provider,name] of Object.entries(hookClients)){
   const row=add($('providers'),'div','','row provider')

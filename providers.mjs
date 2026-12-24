@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto'
 import {zstdDecompressSync} from 'node:zlib'
 import {parse as parseToml} from 'smol-toml'
 
-export const clients=['cursor','codex','claude','qoder','deepseek','trae','other']
+export const clients=['cursor','codex','claude','qoder','deepseek','trae','antigravity','kiro','other']
 export function configRoot(provider,home=homedir()){
   if(provider==='claude')return process.env.CLAUDE_CONFIG_DIR||join(home,'.claude')
   if(provider==='codex')return process.env.CODEX_HOME||join(home,'.codex')

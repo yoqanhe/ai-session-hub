@@ -15,7 +15,7 @@ header{height:66px;border-bottom:1px solid var(--line);padding:0 22px}
 .projectCurrent{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.3}
 #projectName{font-size:13px;font-weight:650;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left;unicode-bidi:plaintext}
-#projectMenu{position:absolute;left:14px;top:calc(100% + 8px);z-index:10;width:min(460px,calc(100vw - 40px));background:var(--paper);padding:8px;border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 8px 24px #0002}
+#projectMenu{position:absolute;left:14px;top:calc(100% + 8px);z-index:40;width:min(460px,calc(100vw - 40px));background:var(--paper);padding:8px;border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 8px 24px #0002}
 #projectFilter{background:var(--wash);border-color:transparent;min-height:32px;padding:5px 10px;margin-bottom:6px}
 #projectList{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:2px}
 .projectGroupTitle{font-size:11px;font-weight:600;color:var(--sub);padding:6px 8px 3px}
@@ -127,7 +127,7 @@ button:disabled:not(.switch),input:disabled{opacity:.6;cursor:default}
 .disclosure[aria-expanded=true] .icon{transform:rotate(180deg)}
 #chatList form input{flex:1;width:0}
 @media(max-width:980px){
-  #chatList form{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+  #chatList form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,220px) auto auto}
   #chatList form input{width:100%}
   #chatList .segments{grid-row:2;grid-column:1/-1;justify-self:start}
 }
@@ -241,10 +241,11 @@ button:disabled:not(.switch),input:disabled{opacity:.6;cursor:default}
 .taskDialog .row{justify-content:flex-end;margin-top:20px}
 button.destructive{background:#b51c2b;color:white;border-color:transparent}
 button.destructive:hover{background:#961521}
-#chatList form{display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+#chatList form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,220px) auto auto}
 #chatList form input{width:100%}
 #chatList .segments,#editor .segments{flex-wrap:wrap;max-width:100%;gap:2px}
-#chatList form .segments{grid-row:2;grid-column:1/-1;justify-self:start}
+#chatList form .segments,#chatList form .chatSourceRow{grid-row:2;grid-column:1/-1;justify-self:start}
+.chatSourceRow{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%}
 #chatList .segments button,#editor .segments button{padding:3px 9px}
 #editor .row,.share{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .share{margin-top:16px}
@@ -318,7 +319,7 @@ button.destructive:hover{background:#961521}
 .treeMoreWrap{position:relative}
 .treeMoreBtn .icon{color:var(--sub);transition:transform .16s}
 .treeMoreBtn[aria-expanded=true] .icon{transform:rotate(180deg)}
-.treeMoreMenu{position:absolute;right:0;top:calc(100% + 6px);z-index:12;min-width:176px;max-height:320px;overflow:auto;background:var(--paper);border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 8px 24px #0002;padding:6px}
+.treeMoreMenu{position:fixed;z-index:40;min-width:176px;max-height:360px;overflow:auto;background:var(--paper);border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 12px 32px #0003;padding:6px}
 .treeMoreGroup{font-size:11px;font-weight:600;color:var(--sub);padding:6px 8px 2px}
 .treeMoreGroup:not(:first-child){margin-top:4px;border-top:1px solid var(--line);padding-top:8px}
 .treeMoreItem{display:flex;width:100%;justify-content:flex-start;border:0;background:transparent;padding:6px 8px;min-height:30px;font-size:12px;font-weight:500}
@@ -326,7 +327,12 @@ button.destructive:hover{background:#961521}
 .treePicker{margin:15px 0}
 .treePicker>.row,.treeDialog .treePicker>.row{margin-top:6px;justify-content:flex-start;max-height:128px;overflow:auto;padding:2px}
 .treePicker button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
-.treeDialog.taskDialog{width:min(500px,94vw)}
+.treeDialog.taskDialog{width:min(500px,94vw);padding:0;display:flex;flex-direction:column;max-height:85vh;overflow:hidden}
+.treeDialogHead{padding:20px 22px 12px;border-bottom:1px solid var(--line);flex:none}
+.treeDialogHead h2{margin-bottom:8px}
+.treeDialogBody{flex:1;min-height:0;overflow:auto;padding:12px 22px}
+.treeDialogFoot{padding:12px 22px 18px;border-top:1px solid var(--line);flex:none}
+.treeDialogFoot .row{margin-top:6px}
 .treeDialog small,.treeField{display:block;margin:6px 0}
 .treeField input{display:block;width:100%;margin:6px 0 12px}
 .treeField[hidden]{display:none}
@@ -337,7 +343,7 @@ button.destructive:hover{background:#961521}
 .treeSelectBtn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .treeSelectBtn .icon{color:var(--sub);transition:transform .16s}
 .treeSelectBtn[aria-expanded=true] .icon{transform:rotate(180deg)}
-.treeSelectMenu{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:12;background:var(--paper);border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 8px 24px #0002;padding:8px}
+.treeSelectMenu{position:fixed;z-index:50;background:var(--paper);border:1px solid var(--control);border-radius:var(--radius-container);box-shadow:0 12px 32px #0003;padding:8px}
 .treeSelectFilter{background:var(--wash);border-color:transparent;min-height:32px;padding:5px 10px;margin-bottom:6px}
 .treeSelectList{max-height:200px;overflow:auto;display:flex;flex-direction:column;gap:2px}
 .treeSelectItem{width:100%;justify-content:space-between;text-align:left;border:0;background:transparent;padding:6px 8px;min-height:32px;font-weight:500}
@@ -371,3 +377,22 @@ button.destructive:hover{background:#961521}
 .logBadge.error{background:#dc262620;color:#b91c1c}
 .logArgs{color:var(--sub);margin-top:3px;word-break:break-all;font-size:11px}
 .logOut{margin:4px 0 0;padding:6px 8px;background:var(--wash);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;font-size:11px;line-height:1.45}
+.toolStripWrap{display:flex;align-items:flex-start;gap:8px;background:var(--color-background-gray);border-radius:var(--radius-container) var(--radius-container) 0 0;border-bottom:1px solid var(--line);padding:4px}
+.toolStripWrap .toolStrip{flex:1;min-width:0;padding:0;background:transparent;border-bottom:0;border-radius:0}
+.toolStripActions{display:flex;align-items:center;gap:4px;flex:none;padding:2px 4px 0 0}
+.toolStripActions button{min-height:30px;padding:4px 8px;font-size:12px}
+.toolMgrList{display:flex;flex-direction:column;gap:6px}
+.toolMgrItem{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--paper);cursor:grab;transition:border-color .12s,opacity .12s}
+.toolMgrItem.pinned{background:var(--wash)}
+.toolMgrItem.dragging{opacity:.45;cursor:grabbing}
+.toolMgrItem.dragOver{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+.toolMgrHandle{color:var(--sub);font-weight:700;letter-spacing:-1px;user-select:none;cursor:grab;padding:0 2px}
+.toolMgrName{display:flex;align-items:center;gap:8px;min-width:0}
+.toolMgrOps{display:flex;align-items:center;gap:4px;flex:none}
+.toolMgrOps button{min-height:28px;padding:3px 8px;font-size:12px}
+#toastHost{position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;max-width:min(480px,90vw)}
+.toast{pointer-events:auto;cursor:pointer;padding:9px 16px;border-radius:999px;font-size:13px;font-weight:500;background:var(--ink);color:var(--paper);box-shadow:0 8px 24px #0003;transition:opacity .18s,transform .18s;animation:toastIn .18s ease-out}
+.toast.error{background:#b91c1c;color:#fff}
+.toast.success{background:var(--ink);color:var(--paper)}
+.toast.out{opacity:0;transform:translateY(-6px)}
+@keyframes toastIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:translateY(0)}}

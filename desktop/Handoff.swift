@@ -10,7 +10,7 @@ struct Handoff {
     let existing: Bool
 
     init?(_ args: [String:Any], workspace: String) {
-        guard let client = args["client"] as? String, ["cursor","codex","claude","deepseek","trae","qoder"].contains(client),
+        guard let client = args["client"] as? String, ["cursor","codex","claude","deepseek","trae","qoder","antigravity","kiro"].contains(client),
               let task = args["task"] as? String, UUID(uuidString:task) != nil,
               let mode = args["mode"] as? String, ["lite","default","full"].contains(mode),
               workspace.hasPrefix("/") else { return nil }
@@ -36,7 +36,7 @@ struct Handoff {
             let hub = Self.quote(runtime.appendingPathComponent("hub.mjs").path)
             let topic = title.isEmpty ? "" : "任务主题：「\(title)」。"
             command = topic + "请在项目 \(workspace) 使用 session_resume 恢复任务 \(task)（id=\(task)，mode=\(mode)，workspace 为项目绝对路径）。若未接入 MCP，请在该项目根目录运行 \(node) --no-warnings \(hub) resume \(task) --\(mode) 。历史仅供参考，请先总结进度和待办，暂不修改文件。"
-            if client == "deepseek" || (existing && client != "trae") {
+            if client == "deepseek" || (existing && !["trae","antigravity","kiro"].contains(client)) {
                 link = folder // Terminal handles this request.
                 return
             }
@@ -50,6 +50,10 @@ struct Handoff {
                 route.host = "aicoding.aicoding-deeplink"
                 route.path = "/chat"
                 route.queryItems = [.init(name:"text",value:command),.init(name:"mode",value:"agent"),.init(name:"isNewChat",value:"true")]
+            case "antigravity", "kiro":
+                route.scheme = client
+                route.host = "file"
+                route.path = workspace
             default:
                 route.scheme = NSWorkspace.shared.urlForApplication(withBundleIdentifier:"cn.trae.app") == nil ? "trae" : "trae-cn"
                 route.host = "local-ai-session-hub.session-hub"
@@ -101,6 +105,12 @@ struct Handoff {
         switch client {
         case "codex": appURL = manager.urlForApplication(withBundleIdentifier:"com.openai.codex")
         case "cursor": appURL = manager.urlForApplication(withBundleIdentifier:"com.todesktop.230313mzl4w4u92")
+        case "antigravity":
+            let fallback = URL(fileURLWithPath:"/Applications/Antigravity.app")
+            appURL = manager.urlForApplication(toOpen:link) ?? (FileManager.default.fileExists(atPath:fallback.path) ? fallback : nil)
+        case "kiro":
+            let fallback = URL(fileURLWithPath:"/Applications/Kiro.app")
+            appURL = manager.urlForApplication(toOpen:link) ?? (FileManager.default.fileExists(atPath:fallback.path) ? fallback : nil)
         default: appURL = manager.urlForApplication(toOpen:link)
         }
         guard let app = appURL else {
@@ -120,6 +130,12 @@ struct Handoff {
             open(folder) {
                 DispatchQueue.main.asyncAfter(deadline:.now()+1.2) { dispatchLink() }
             }
+        }
+        if client == "antigravity" || client == "kiro" {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+            open(folder) { finish(nil) }
+            return
         }
         if client == "qoder" { focusProject(); return }
         if !cursor && client != "trae" { dispatchLink(); return }
