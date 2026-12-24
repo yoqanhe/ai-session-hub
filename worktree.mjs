@@ -208,14 +208,36 @@ export function worktree(db,workspace,a,file){
     return git(main,'branch','-d','--',a.name)
   }
   if(['check','merge'].includes(op)){
-    const other=trees.find(x=>x.path===a.to&&x.path!==path)
-    if(!other||other.head!==a.toHead||other.branch!==a.toBranch||!t.branch||!other.branch)throw Error('请选择另一条有效目标分支并刷新')
-    const dest=describe(other)
-    ready(dest)
-    clean(t);clean(dest)
-    git(main,'merge-tree','--write-tree',dest.head,t.head)
-    if(op==='check')return '未发现合并冲突'
-    return git(dest.path,'merge','--no-edit','--no-overwrite-ignore',t.head)
+    if(!t.branch)throw Error('请先在有效分支上执行合并')
+    const other=trees.find(x=>x.path===a.to&&x.path!==path&&x.branch===a.toBranch)
+    if(other){
+      if(other.head!==a.toHead||!other.branch)throw Error('请选择另一条有效目标分支并刷新')
+      const dest=describe(other)
+      ready(dest)
+      clean(t);clean(dest)
+      git(main,'merge-tree','--write-tree',dest.head,t.head)
+      if(op==='check')return '未发现合并冲突'
+      return git(dest.path,'merge','--no-edit','--no-overwrite-ignore',t.head)
+    }
+    const targetBranch=a.toBranch
+    if(!targetBranch||targetBranch===t.branch||!branches(main).includes(targetBranch))
+      throw Error('请选择另一条有效目标分支并刷新')
+    if(trees.some(x=>x.branch===targetBranch))
+      throw Error('目标分支已在其他工作区检出，请刷新后选择对应工作区')
+    const targetHead=git(main,'rev-parse','refs/heads/'+targetBranch)
+    clean(t)
+    git(main,'merge-tree','--write-tree',targetHead,t.head)
+    if(op==='check')return `未发现合并冲突（目标分支：${targetBranch}）`
+    const mainTree=describe(trees[0])
+    ready(mainTree);clean(mainTree)
+    const prevRef=mainTree.branch||mainTree.head
+    git(main,'checkout',targetBranch)
+    try{
+      const out=git(main,'merge','--no-edit','--no-overwrite-ignore',t.head)
+      return `${out||'合并完成'}\n（已合并至分支 ${targetBranch}，主仓库已切回 ${prevRef}）`
+    }finally{
+      git(main,'checkout',prevRef)
+    }
   }
   throw Error('操作参数无效，请检查分支、任务或输入内容')
 }

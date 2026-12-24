@@ -51,7 +51,21 @@
 </section>
 </main>
 </fieldset>
-<footer role="status"><span id="status"></span><span id="error"></span></footer>
+<div id="bottomDock">
+<div id="logPanel" role="region" aria-label="执行日志" hidden>
+  <div id="logResizer" role="separator" aria-orientation="horizontal" aria-label="调整日志区域高度" title="拖拽调整高度，双击恢复默认"></div>
+  <div class="logBar">
+    <b>执行日志</b>
+    <input id="logFilter" type="text" role="searchbox" placeholder="按功能、参数或输出过滤" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    <button id="logOnlyErrors" type="button" aria-pressed="false">仅看错误</button>
+    <button id="logCopy" type="button">复制</button>
+    <button id="logClear" type="button">清空</button>
+    <button id="logCollapse" type="button">收起</button>
+  </div>
+  <div id="logEntries" role="log" aria-live="polite"></div>
+</div>
+<footer role="status"><span id="status"></span><span id="error"></span><button id="logToggle" type="button" aria-expanded="false" aria-controls="logPanel">执行日志</button></footer>
+</div>
 <script>
 /* markdown bundle */
 const $ = id => document.getElementById(id)
@@ -73,18 +87,203 @@ for(const [selector,name] of Object.entries({
 }))document.querySelector(selector).prepend(icon(name))
 const pending = new Map()
 let counter = 0, archived = false, offset = 0, selected, project
+const actionLabels = {
+  sync:'同步历史',list:'加载任务与聊天',search:'搜索聊天内容',create:'新建任务',rename:'重命名任务',
+  bind:'关联聊天',unbind:'取消关联聊天',resume:'加载任务详情',checkpoint:'保存检查点',
+  archive:'归档/恢复任务',delete:'删除任务',preview:'预览聊天',importChat:'粘贴导入聊天',
+  portable:'生成交接上下文',resumePreview:'预览同步上下文',deliverContext:'派发上下文',
+  continueTask:'打开开发工具',codexTarget:'查询目标会话',chatSnapshot:'检查聊天变化',
+  projects:'加载项目列表',openProject:'切换项目',chooseProject:'选择项目目录',removeProject:'移除最近项目',
+  hooks:'检查环境配置',setup:'更新环境配置',installCli:'安装命令行',openExternal:'打开外部链接',
+  worktree:'工作区操作'
+}
+const worktreeLabels = {
+  list:'刷新工作区',create:'新建工作区',adopt:'纳管工作区',bind:'关联任务',unbind:'解除任务关联',
+  inspect:'查看变更',install:'安装依赖',script:'运行脚本',copyEnv:'复制 .env',stage:'暂存文件',
+  commit:'提交变更',pull:'拉取更新',push:'推送分支',check:'冲突检查',merge:'合并分支',
+  remove:'清理工作区',deleteBranch:'删除分支',route:'切换工作区路由'
+}
+const logs = []
+let logOnlyErrors = false
+function formatTime(ms){
+  const d=new Date(ms)
+  return d.toLocaleTimeString('zh-CN',{hour12:false})+'.'+String(d.getMilliseconds()).padStart(3,'0')
+}
+function summarizeArgs(args){
+  if(!args||typeof args!=='object')return ''
+  const parts=[]
+  for(const [k,v] of Object.entries(args)){
+    if(v===undefined||v===null||v===''||k==='confirmed')continue
+    if(k==='body'||k==='summary'){parts.push(`${k}=(${String(v).length}字)`);continue}
+    const text=typeof v==='object'?JSON.stringify(v):String(v)
+    parts.push(`${k}=${text.length>80?text.slice(0,80)+'…':text}`)
+  }
+  return parts.join('  ')
+}
+function summarizeOutput(data){
+  if(data===undefined||data===null)return ''
+  if(typeof data==='string')return data.length>4000?data.slice(-4000):data
+  if(typeof data==='object'){
+    if(Array.isArray(data))return `共 ${data.length} 项`
+    const summary=[]
+    if(Array.isArray(data.sessions))summary.push(`任务 ${data.sessions.length} 个`)
+    if(Array.isArray(data.chats))summary.push(`聊天 ${data.chats.length} 条`)
+    if(Array.isArray(data.trees))summary.push(`工作区 ${data.trees.length} 个`)
+    if(Array.isArray(data.messages))summary.push(`消息 ${data.messages.length} 条`)
+    if(data.id)summary.push(`id=${data.id}`)
+    if(data.path)summary.push(`path=${data.path}`)
+    if(data.message)summary.push(data.message)
+    if(summary.length)return summary.join(' · ')
+    const raw=JSON.stringify(data)
+    return raw.length>600?raw.slice(0,600)+'…':raw
+  }
+  return String(data)
+}
+function updateLogButton(){
+  const btn=$('logToggle')
+  if(!btn)return
+  const errs=logs.filter(x=>x.status==='error').length
+  btn.textContent=logs.length?`执行日志 (${logs.length}${errs?` · ${errs}错`:''})`:'执行日志'
+  btn.classList.toggle('hasError',errs>0)
+}
+function renderLogs(){
+  updateLogButton()
+  const panel=$('logPanel'), listEl=$('logEntries')
+  if(!panel||panel.hidden||!listEl)return
+  const q=($('logFilter')?.value||'').trim().toLowerCase()
+  const items=logs.filter(entry=>{
+    if(logOnlyErrors&&entry.status!=='error')return false
+    if(!q)return true
+    return `${entry.label} ${entry.action} ${entry.args} ${entry.output}`.toLowerCase().includes(q)
+  })
+  listEl.replaceChildren()
+  if(!items.length){
+    add(listEl,'small',logs.length?'没有匹配的日志记录':'暂无执行日志，执行任意功能后将在此显示过程输出。','logEmpty')
+    return
+  }
+  for(const entry of items){
+    const row=add(listEl,'div','','logItem '+entry.status)
+    const head=add(row,'div','','logHead')
+    add(head,'span',formatTime(entry.startedAt),'logTime')
+    add(head,'span',entry.status==='running'?'执行中':entry.status==='ok'?'成功':'失败','logBadge '+entry.status)
+    add(head,'b',entry.label)
+    add(head,'small',entry.action)
+    if(entry.duration!==undefined)add(head,'span',entry.duration+'ms','logDur')
+    if(entry.args)add(row,'div',entry.args,'logArgs')
+    if(entry.output)add(row,'pre',entry.output,'logOut')
+  }
+  listEl.scrollTop=listEl.scrollHeight
+}
+function toggleLogs(open){
+  const panel=$('logPanel'), btn=$('logToggle')
+  if(!panel||!btn)return
+  const next=open===undefined?panel.hidden:open
+  panel.hidden=!next
+  btn.setAttribute('aria-expanded',String(next))
+  if(next)renderLogs()
+}
+$('logToggle').onclick=()=>toggleLogs()
+$('logCollapse').onclick=()=>toggleLogs(false)
+$('logFilter').oninput=renderLogs
+;(()=>{
+  const handle=$('logResizer'), panel=$('logPanel')
+  if(!handle||!panel)return
+  const key='hub.logHeight', minH=140
+  const maxH=()=>Math.max(240,window.innerHeight-160)
+  const apply=h=>{
+    const clamped=Math.min(maxH(),Math.max(minH,Math.round(h)))
+    panel.style.setProperty('--log-h',clamped+'px')
+    return clamped
+  }
+  try{
+    const saved=Number(localStorage.getItem(key))
+    if(saved>=minH)apply(saved)
+  }catch{}
+  handle.addEventListener('pointerdown',e=>{
+    if(e.button!==0)return
+    e.preventDefault()
+    const startY=e.clientY, startH=panel.getBoundingClientRect().height
+    handle.classList.add('dragging')
+    document.body.style.userSelect='none'
+    document.body.style.cursor='row-resize'
+    const move=ev=>apply(startH+(startY-ev.clientY))
+    const up=ev=>{
+      window.removeEventListener('pointermove',move)
+      window.removeEventListener('pointerup',up)
+      window.removeEventListener('pointercancel',up)
+      handle.classList.remove('dragging')
+      document.body.style.userSelect=''
+      document.body.style.cursor=''
+      try{localStorage.setItem(key,String(apply(startH+(startY-ev.clientY))))}catch{}
+    }
+    window.addEventListener('pointermove',move)
+    window.addEventListener('pointerup',up)
+    window.addEventListener('pointercancel',up)
+  })
+  handle.addEventListener('dblclick',()=>{
+    panel.style.removeProperty('--log-h')
+    try{localStorage.removeItem(key)}catch{}
+  })
+  window.addEventListener('resize',()=>{
+    const cur=parseFloat(panel.style.getPropertyValue('--log-h'))
+    if(cur)apply(cur)
+  })
+})()
+$('logOnlyErrors').onclick=()=>{
+  logOnlyErrors=!logOnlyErrors
+  $('logOnlyErrors').setAttribute('aria-pressed',String(logOnlyErrors))
+  renderLogs()
+}
+$('logClear').onclick=()=>{logs.length=0;renderLogs()}
+$('logCopy').onclick=()=>{
+  const text=logs.map(e=>`[${formatTime(e.startedAt)}] [${e.status.toUpperCase()}] ${e.label} (${e.action})${e.duration!==undefined?` ${e.duration}ms`:''}${e.args?'\n  args: '+e.args:''}${e.output?'\n  out: '+e.output:''}`).join('\n')
+  if(navigator.clipboard?.writeText)navigator.clipboard.writeText(text).catch(()=>{})
+  $('status').textContent=text?'已复制执行日志':'暂无可复制的日志'
+}
 function call(action,args={}) {
   return new Promise((resolve,reject)=>{
     const id = ++counter
-    pending.set(id,{resolve,reject})
+    const startedAt = Date.now()
+    const silent = action === 'chatSnapshot'
+    const label = action === 'worktree' && args?.op
+      ? `工作区 · ${worktreeLabels[args.op]||args.op}`
+      : (actionLabels[action] || action)
+    const entry = { id, action, label, args: summarizeArgs(args), status: 'running', startedAt, output: '' }
+    if (!silent) {
+      logs.push(entry)
+      if (logs.length > 200) logs.shift()
+      renderLogs()
+    }
+    pending.set(id,{resolve,reject,entry,silent})
     window.webkit.messageHandlers.hub.postMessage({id,action,args})
   })
 }
 function receive(id,encoded,failed){
-  const {resolve,reject}=pending.get(id)
+  const {resolve,reject,entry,silent}=pending.get(id)
   pending.delete(id)
   const text=new TextDecoder().decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)))
-  try { failed ? reject(Error(text)) : resolve(JSON.parse(text)) } catch(e){reject(e)}
+  entry.duration = Date.now() - entry.startedAt
+  try {
+    if (failed) {
+      entry.status = 'error'
+      entry.output = text
+      if (silent) { logs.push(entry); if (logs.length > 200) logs.shift() }
+      renderLogs()
+      reject(Error(text))
+    } else {
+      const parsed = JSON.parse(text)
+      entry.status = 'ok'
+      entry.output = summarizeOutput(parsed)
+      if (!silent) renderLogs()
+      resolve(parsed)
+    }
+  } catch(e){
+    entry.status = 'error'
+    entry.output = e.message
+    if (silent) { logs.push(entry); if (logs.length > 200) logs.shift() }
+    renderLogs()
+    reject(e)
+  }
 }
 async function run(fn){
   if($('controls').disabled)return

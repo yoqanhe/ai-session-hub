@@ -238,12 +238,17 @@ function paintTrees(){
         add(box,'p','仅打开原会话或预填恢复指令。跨工作区同步请返回任务，选择「自定义同步」。')
       }
       if(op==='merge'||op==='check'){
-        const targets=items.filter(x=>x!==t&&x.managed&&x.available&&x.branch&&!x.locked)
-        const set=x=>{args.to=x.path;args.toHead=x.head;args.toBranch=x.branch}
-        if(!targets.length){add(box,'p','需要另一个已纳管且已检出分支的工作区。');treeButton(box,'关闭',close);return}
-        set(targets[0])
-        branchSelect(box,'将上述分支合并到',targets.map(x=>[x,x.branch]),targets[0],set,'搜索目标分支')
-        add(box,'p',op==='check'?'仅进行冲突检查，不更新分支。':'检查冲突后更新目标分支，必要时创建合并提交。')
+        const checkedOut=new Set(items.map(x=>x.branch).filter(Boolean))
+        const treeTargets=items.filter(x=>x!==t&&x.managed&&x.available&&x.branch&&!x.locked)
+          .map(x=>({value:{path:x.path,head:x.head,branch:x.branch},label:x.path===main?`${x.branch}（主仓库当前分支）`:`${x.branch}（工作区）`}))
+        const branchTargets=branches.filter(b=>b!==t.branch&&!checkedOut.has(b))
+          .map(b=>({value:{path:main,branch:b},label:`${b}（主仓库其他分支）`}))
+        const allTargets=[...treeTargets,...branchTargets]
+        const set=x=>{args.to=x.path;args.toBranch=x.branch;if(x.head)args.toHead=x.head;else delete args.toHead}
+        if(!allTargets.length){add(box,'p','没有可合并的其他本地分支或已纳管工作区。');treeButton(box,'关闭',close);return}
+        set(allTargets[0].value)
+        branchSelect(box,'将上述分支合并到',allTargets.map(x=>[x.value,x.label]),allTargets[0].value,set,'搜索目标分支')
+        add(box,'p',op==='check'?'仅进行冲突检查，不更新分支。':'检查冲突后更新目标分支，必要时创建合并提交；若合并到主仓库其他分支，完成后会自动切回主仓库原分支。')
       }
       const notes={
         adopt:'信任此工作区后允许执行 Git 操作，聊天将纳入主项目索引。请仅纳管可信目录。',

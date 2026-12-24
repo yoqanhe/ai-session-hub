@@ -344,3 +344,30 @@ button.destructive:hover{background:#961521}
 .treeSelectItem span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .treeSelectItem:hover,.treeSelectItem[aria-pressed=true]{background:var(--wash)}
 .treeSelectEmpty{display:block;padding:12px 8px;text-align:center}
+#bottomDock{position:relative;display:flex;flex-direction:column;border-top:1px solid var(--line);background:var(--paper)}
+#bottomDock footer{border-top:0}
+#logToggle{margin-left:auto;min-height:24px;padding:2px 10px;font-size:12px;font-weight:500}
+#logToggle.hasError{border-color:var(--color-border-danger,#d93025);color:var(--color-text-danger,#d93025)}
+#logPanel{position:absolute;left:0;right:0;bottom:100%;z-index:15;border-top:1px solid var(--control);border-bottom:1px solid var(--line);background:var(--wash);box-shadow:0 -8px 24px #0002;display:flex;flex-direction:column;height:var(--log-h,240px);min-height:140px}
+#logPanel[hidden]{display:none}
+#logResizer{height:5px;flex:none;cursor:row-resize;background:transparent;transition:background .14s;touch-action:none}
+#logResizer:hover,#logResizer.dragging{background:var(--control)}
+.logBar{display:flex;align-items:center;gap:8px;padding:6px 16px 8px;border-bottom:1px solid var(--line);background:var(--paper);flex:none}
+.logBar b{font-size:12px;flex:none}
+#logFilter{max-width:240px;min-height:28px;padding:3px 8px;font-size:12px;background:var(--wash);border-color:transparent}
+.logBar button{min-height:28px;padding:3px 10px;font-size:12px}
+#logOnlyErrors[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:transparent}
+#logEntries{flex:1;min-height:0;overflow:auto;padding:8px 16px;display:flex;flex-direction:column;gap:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.logEmpty{display:block;padding:18px 0;text-align:center;font-family:inherit}
+.logItem{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:6px 10px}
+.logItem.error{border-color:var(--color-border-danger,#d93025)}
+.logHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.logHead b{font-family:inherit;font-size:12px}
+.logTime,.logDur{color:var(--sub);font-size:11px}
+.logDur{margin-left:auto}
+.logBadge{font-family:inherit;font-size:11px;padding:1px 6px;border-radius:999px;font-weight:600}
+.logBadge.running{background:var(--wash);color:var(--sub)}
+.logBadge.ok{background:#16a34a20;color:#15803d}
+.logBadge.error{background:#dc262620;color:#b91c1c}
+.logArgs{color:var(--sub);margin-top:3px;word-break:break-all;font-size:11px}
+.logOut{margin:4px 0 0;padding:6px 8px;background:var(--wash);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;font-size:11px;line-height:1.45}
