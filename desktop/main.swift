@@ -75,7 +75,7 @@ class Hub: NSObject, NSApplicationDelegate, WKScriptMessageHandler {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
         let html = resources.appendingPathComponent("index.html")
-        web.loadFileURL(html, allowingReadAccessTo:html)
+        web.loadFileURL(html, allowingReadAccessTo:resources)
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 

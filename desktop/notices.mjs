@@ -2,7 +2,7 @@ import {readFileSync,writeFileSync,readdirSync,copyFileSync} from 'node:fs'
 import {dirname,resolve} from 'node:path'
 const [resources,inputs]=process.argv.slice(2)
 const read=file=>readFileSync(file,'utf8')
-const dirs=new Set(['node_modules/marked','node_modules/dompurify','node_modules/lucide-react'])
+const dirs=new Set(['node_modules/marked','node_modules/dompurify','node_modules/lucide-react','node_modules/monaco-editor'])
 for(const file of JSON.parse(read(inputs))){
   const dir=file.match(/^.*node_modules\/(?:@[^/]+\/)?[^/]+/)?.[0]
   if(dir)dirs.add(dir)

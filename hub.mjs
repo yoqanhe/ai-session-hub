@@ -395,7 +395,9 @@ const [command, raw, ...rest] = process.argv.slice(2)
 if (raw === '--cached') {
   const optional=z.string().max(4096).optional()
   actions.worktree=['Manage local checkouts',{op:field,path:optional,id:optional,branch:optional,head:optional,
-    name:optional,message:optional,base:optional,to:optional,toHead:optional,toBranch:optional,title:z.string().max(200).optional(),confirmed:z.boolean().optional()}]
+    name:optional,message:optional,base:optional,to:optional,toHead:optional,toBranch:optional,
+    file:optional,oldFile:optional,section:optional,commit:optional,
+    title:z.string().max(200).optional(),confirmed:z.boolean().optional()}]
   const filter=z.object({unit:z.enum(['messages','turns']).optional(),summary:z.boolean(),sources:z.array(z.object({native:field,limit:z.number().int().min(1).max(100)}))}).optional()
   actions.context=['Configure local handoff',{id,filter,native:field.optional(),action:z.enum(['once','cancel','on','off','globalOn','globalOff']),
     confirmed:z.boolean().default(false),members:z.array(field).default([]),mode:z.enum(['lite','default','full']).default('default')}]

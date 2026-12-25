@@ -24,6 +24,8 @@ const sprite=Object.entries(icons).map(([name,icon])=>{
 }).join('')
 const bundle=await build({entryPoints:['desktop/markdown.mjs'],bundle:true,write:false,
   format:'iife',globalName:'chatMarkdown',target:'safari15',minify:true})
+await build({entryPoints:['desktop/monaco-diff.mjs'],bundle:true,outfile:out+'/monaco-diff.js',
+  format:'iife',globalName:'hubMonacoDiff',target:'safari15',minify:true,loader:{'.ttf':'dataurl'}})
 const html=read('desktop/index.html').replace('/* worktree panel */',()=>read('desktop/worktree.js')).replace('APP_ICON',readFileSync('dist/SessionHub.png').toString('base64'))
 const nativeControl=/<(?:select|option|datalist|details|summary)\b|(?:add|createElement)\([^)]*?['"](?:select|option|datalist|details|summary)['"]\s*\)|<input[^>]+type=['"](?!text['"])/i
 if(nativeControl.test(html) || !css.includes('-webkit-appearance:none'))

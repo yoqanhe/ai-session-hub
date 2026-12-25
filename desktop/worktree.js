@@ -147,9 +147,7 @@ function paintTrees(){
       const anchor=treeButton(actions,label,()=>dialog(anchor,t,op,label),cls)
     }
     button(actions,'变更与提交记录',async()=>{
-      if(card.querySelector('pre')){card.querySelector('pre').remove();return}
-      const r=await call('worktree',{op:'inspect',path:t.path})
-      add(card,'pre',[t.files.join('\n'),'已暂存',r.staged||'无','未暂存',r.diff||'无','最近提交',r.log].join('\n\n'))
+      await openInspectModal(t)
     })
     for(const [label,terminal] of [['Finder',false],['终端',true]])button(actions,label,async()=>{
       await call('openFolder',{folder:t.path,terminal})
@@ -208,6 +206,296 @@ function paintTrees(){
     if(task&&bound)group('任务',[['archive','归档任务']])
   }
   if(!cards.childElementCount)add(cards,'p','没有匹配的工作区。')
+  function openInspectModal(t){
+    let monacoPromise=window.__hubMonacoLoad
+    if(!monacoPromise){
+      monacoPromise=window.__hubMonacoLoad=new Promise(resolve=>{
+        if(window.hubMonacoDiff?.mount){resolve(window.hubMonacoDiff);return}
+        const link=document.createElement('link')
+        link.rel='stylesheet'
+        link.href='./monaco-diff.css'
+        document.head.append(link)
+        const script=document.createElement('script')
+        script.src='./monaco-diff.js'
+        script.onload=()=>resolve(window.hubMonacoDiff||null)
+        script.onerror=()=>resolve(null)
+        document.head.append(script)
+      })
+    }
+    const isDark=()=>{
+      const theme=document.documentElement.dataset.theme
+      if(theme==='dark')return true
+      if(theme==='light')return false
+      return window.matchMedia?.('(prefers-color-scheme: dark)').matches
+    }
+    const overlay=add(document.body,'div','','diffOverlay')
+    const modal=add(overlay,'div','','diffModal')
+    modal.setAttribute('role','dialog')
+    modal.setAttribute('aria-label','变更与提交记录')
+
+    let editor=null,sideBySide=true,activeTab='changes',currentItem=null,inspectData=null
+    let changeIndex=-1,changeTotal=0,fallbackHunks=[],fallbackIndex=-1
+    const expandedCommits=new Map()
+
+    function renderChangeInfo(){
+      changeInfoEl.textContent=changeTotal?`${Math.max(changeIndex,0)+1} / ${changeTotal} 处变更`:'无变更'
+      prevBtn.disabled=!changeTotal
+      nextBtn.disabled=!changeTotal
+    }
+    function goChange(dir){
+      if(editor){
+        const info=dir>0?editor.nextChange():editor.previousChange()
+        changeIndex=info.index
+        changeTotal=info.total
+        renderChangeInfo()
+        return
+      }
+      if(fallbackHunks.length){
+        const total=fallbackHunks.length
+        fallbackIndex=((fallbackIndex+dir)%total+total)%total
+        changeIndex=fallbackIndex
+        changeTotal=total
+        fallbackHunks[fallbackIndex]?.scrollIntoView({block:'center',behavior:'smooth'})
+        renderChangeInfo()
+      }
+    }
+
+    const close=()=>{
+      try{editor?.dispose()}catch{}
+      editor=null
+      overlay.remove()
+      document.removeEventListener('keydown',onKey)
+    }
+    const onKey=e=>{
+      if(e.key==='Escape'){close();return}
+      const isNext=(e.altKey&&e.key==='ArrowDown')||(e.key==='F5'&&!e.shiftKey)
+      const isPrev=(e.altKey&&e.key==='ArrowUp')||(e.key==='F5'&&e.shiftKey)
+      if(isNext){e.preventDefault();goChange(1)}
+      else if(isPrev){e.preventDefault();goChange(-1)}
+    }
+    document.addEventListener('keydown',onKey)
+    overlay.onclick=e=>{if(e.target===overlay)close()}
+
+    const head=add(modal,'div','','diffHead')
+    const titleWrap=add(head,'div','','diffTitleWrap')
+    add(titleWrap,'strong',`变更与提交记录 · ${t.branch||t.head?.slice(0,8)||'工作区'}`)
+    add(titleWrap,'small',t.path)
+    const headActions=add(head,'div','','row')
+    const modeBtn=treeButton(headActions,'切换为行内',()=>{
+      sideBySide=!sideBySide
+      modeBtn.textContent=sideBySide?'切换为行内':'切换为并排'
+      editor?.setSideBySide(sideBySide)
+    })
+    const localBtn=treeButton(headActions,'本地工具打开',async()=>{
+      if(!currentItem)return
+      localBtn.disabled=true
+      try{
+        const msg=await call('worktree',{op:'openDiffTool',path:t.path,file:currentItem.file,oldFile:currentItem.oldFile,section:currentItem.section,commit:currentItem.commit})
+        toast(msg,'success')
+      }catch(e){
+        toast(e.message,'error')
+      }finally{
+        localBtn.disabled=false
+      }
+    })
+    localBtn.disabled=true
+    const refreshBtn=treeButton(headActions,'刷新',()=>loadInspect())
+    treeButton(headActions,'关闭',close)
+
+    const body=add(modal,'div','','diffBody')
+    const sidebar=add(body,'aside','','diffSidebar')
+    const tabs=add(sidebar,'div','','diffTabs')
+    const tabChanges=add(tabs,'button','未提交变更','diffTab active')
+    tabChanges.type='button'
+    const tabCommits=add(tabs,'button','提交记录','diffTab')
+    tabCommits.type='button'
+    const listHost=add(sidebar,'div','','diffList')
+
+    const mainPane=add(body,'div','','diffMain')
+    const fileBar=add(mainPane,'div','','diffFileBar')
+    const filePathEl=add(fileBar,'span','请选择左侧文件查看差异','diffFilePath')
+    const navWrap=add(fileBar,'div','','diffNav')
+    const prevBtn=treeButton(navWrap,'上一处',()=>goChange(-1))
+    prevBtn.title='上一处变更 (Alt+↑ / Shift+F5)'
+    const changeInfoEl=add(navWrap,'span','无变更','diffChangeInfo')
+    const nextBtn=treeButton(navWrap,'下一处',()=>goChange(1))
+    nextBtn.title='下一处变更 (Alt+↓ / F5)'
+    const fileMetaEl=add(fileBar,'small','','diffFileMeta')
+    const editorHost=add(mainPane,'div','','diffEditorHost')
+    renderChangeInfo()
+
+    const showNotice=text=>{
+      try{editor?.dispose()}catch{}
+      editor=null
+      changeIndex=-1;changeTotal=0;fallbackHunks=[];fallbackIndex=-1
+      renderChangeInfo()
+      const box=document.createElement('div')
+      box.className='diffEmpty'
+      box.textContent=text
+      editorHost.replaceChildren(box)
+    }
+
+    const renderFallbackPatch=data=>{
+      try{editor?.dispose()}catch{}
+      editor=null
+      fallbackHunks=[];fallbackIndex=-1;changeIndex=-1;changeTotal=0
+      const pre=document.createElement('pre')
+      pre.className='diffFallback'
+      const text=data.patch||(data.modified?data.modified.split('\n').map(l=>'+'+l).join('\n'):'无文本差异')
+      for(const line of text.split('\n')){
+        const div=document.createElement('div')
+        div.textContent=line
+        if(line.startsWith('+')&&!line.startsWith('+++'))div.className='diffAdd'
+        else if(line.startsWith('-')&&!line.startsWith('---'))div.className='diffDel'
+        else if(line.startsWith('@@')){div.className='diffHunk';fallbackHunks.push(div)}
+        pre.append(div)
+      }
+      editorHost.replaceChildren(pre)
+      changeTotal=fallbackHunks.length
+      if(changeTotal){
+        fallbackIndex=0;changeIndex=0
+        requestAnimationFrame(()=>fallbackHunks[0]?.scrollIntoView({block:'center'}))
+      }
+      renderChangeInfo()
+    }
+
+    async function selectFile(item,rowEl){
+      currentItem=item
+      localBtn.disabled=false
+      changeIndex=-1;changeTotal=0;fallbackHunks=[];fallbackIndex=-1
+      renderChangeInfo()
+      for(const el of listHost.querySelectorAll('.diffItem.selected'))el.classList.remove('selected')
+      rowEl?.classList.add('selected')
+      filePathEl.textContent=item.oldFile&&item.oldFile!==item.file?`${item.oldFile} → ${item.file}`:item.file
+      fileMetaEl.textContent='加载中…'
+      try{
+        const data=await call('worktree',{op:'fileDiff',path:t.path,file:item.file,oldFile:item.oldFile,section:item.section,commit:item.commit})
+        fileMetaEl.textContent=`${data.originalLabel} → ${data.modifiedLabel}`+(data.truncated?' · 文件较大已截断':'')
+        if(data.binary){showNotice('二进制文件，无法进行文本差异预览，可点击右上角「本地工具打开」。');return}
+        const monacoApi=await monacoPromise
+        if(monacoApi?.mount){
+          const onChangesChange=info=>{changeIndex=info.index;changeTotal=info.total;renderChangeInfo()}
+          if(!editor){
+            editorHost.replaceChildren()
+            editor=monacoApi.mount(editorHost,{original:data.original,modified:data.modified,file:item.file,dark:isDark(),sideBySide,onChangesChange})
+          }else{
+            editor.setTheme(isDark())
+            editor.update({original:data.original,modified:data.modified,file:item.file})
+          }
+          const info=editor.getChangeInfo?.()
+          if(info?.total)editor.revealChange(0)
+          else{changeIndex=-1;changeTotal=0;renderChangeInfo()}
+        }else{
+          renderFallbackPatch(data)
+        }
+      }catch(e){
+        fileMetaEl.textContent='加载失败'
+        showNotice(e.message||'读取文件差异失败')
+      }
+    }
+
+    const statusLabel=s=>({M:'修改',A:'新增',D:'删除',R:'重命名',C:'复制','?':'未跟踪'}[s]||s||'M')
+
+    function renderSidebar(){
+      listHost.replaceChildren()
+      tabChanges.classList.toggle('active',activeTab==='changes')
+      tabCommits.classList.toggle('active',activeTab==='commits')
+      if(!inspectData){add(listHost,'div','加载中…','diffEmpty');return}
+
+      if(activeTab==='changes'){
+        const groups=[
+          ['staged','已暂存',inspectData.changes?.staged||[]],
+          ['unstaged','未暂存',inspectData.changes?.unstaged||[]],
+          ['untracked','未跟踪',inspectData.changes?.untracked||[]],
+        ]
+        let firstBtn=null,firstItem=null
+        for(const [section,label,items] of groups){
+          if(!items.length)continue
+          add(listHost,'div',`${label} (${items.length})`,'diffGroupTitle')
+          for(const f of items){
+            const item={section,file:f.file,oldFile:f.oldFile}
+            const btn=add(listHost,'button','','diffItem')
+            btn.type='button'
+            btn.title=f.file
+            add(btn,'span',f.status,'diffStatus st-'+String(f.status).replace('?','Q')).title=statusLabel(f.status)
+            add(btn,'span',f.file,'diffItemName')
+            btn.onclick=()=>selectFile(item,btn)
+            if(!firstBtn){firstBtn=btn;firstItem=item}
+          }
+        }
+        if(!firstBtn){
+          add(listHost,'div','当前工作区没有未提交的变更','diffEmpty')
+          if(!currentItem)showNotice('当前工作区干净，可切换到「提交记录」查看历史提交差异。')
+        }else if(!currentItem){
+          selectFile(firstItem,firstBtn)
+        }
+        return
+      }
+
+      const commits=inspectData.commits||[]
+      if(!commits.length){add(listHost,'div','暂无提交记录','diffEmpty');return}
+      for(const c of commits){
+        const wrap=add(listHost,'div','','diffCommitWrap')
+        const headBtn=add(wrap,'button','','diffCommitBtn')
+        headBtn.type='button'
+        add(headBtn,'span',c.short,'diffCommitHash')
+        add(headBtn,'span',c.subject,'diffCommitSubj')
+        add(headBtn,'small',c.date,'diffCommitDate')
+        const filesBox=add(wrap,'div','','diffCommitFiles')
+        const renderFiles=files=>{
+          filesBox.replaceChildren()
+          if(!files.length){add(filesBox,'small','无文件变更','diffEmptySmall');return}
+          for(const f of files){
+            const item={section:'commit',commit:c.hash,file:f.file,oldFile:f.oldFile}
+            const btn=add(filesBox,'button','','diffItem')
+            btn.type='button'
+            btn.title=f.file
+            add(btn,'span',f.status,'diffStatus st-'+String(f.status).replace('?','Q')).title=statusLabel(f.status)
+            add(btn,'span',f.file,'diffItemName')
+            btn.onclick=()=>selectFile(item,btn)
+          }
+        }
+        if(expandedCommits.has(c.hash))renderFiles(expandedCommits.get(c.hash))
+        headBtn.onclick=async()=>{
+          if(expandedCommits.has(c.hash)){
+            expandedCommits.delete(c.hash)
+            filesBox.replaceChildren()
+            return
+          }
+          filesBox.replaceChildren(add(document.createElement('small'),'small','加载文件列表…','diffEmptySmall'))
+          try{
+            const res=await call('worktree',{op:'commitFiles',path:t.path,commit:c.hash})
+            expandedCommits.set(c.hash,res.files||[])
+            renderFiles(res.files||[])
+          }catch(e){
+            filesBox.replaceChildren(add(document.createElement('small'),'small',e.message||'加载失败','diffEmptySmall'))
+          }
+        }
+      }
+    }
+
+    tabChanges.onclick=()=>{activeTab='changes';renderSidebar()}
+    tabCommits.onclick=()=>{activeTab='commits';renderSidebar()}
+
+    async function loadInspect(){
+      refreshBtn.disabled=true
+      try{
+        inspectData=await call('worktree',{op:'inspect',path:t.path})
+        const ch=inspectData.changes||{staged:[],unstaged:[],untracked:[]}
+        const total=ch.staged.length+ch.unstaged.length+ch.untracked.length
+        tabChanges.textContent=`未提交变更 (${total})`
+        tabCommits.textContent=`提交记录 (${(inspectData.commits||[]).length})`
+        if(!total&&(inspectData.commits||[]).length&&!currentItem)activeTab='commits'
+        renderSidebar()
+      }catch(e){
+        showNotice(e.message||'读取变更记录失败')
+      }finally{
+        refreshBtn.disabled=false
+      }
+    }
+    loadInspect()
+  }
+
   function dialog(anchor,t,op,label){
     const args={op,path:t.path,head:t.head,branch:t.branch||'',confirmed:true}
     taskPopup(anchor,{},null,label,(box,close)=>{

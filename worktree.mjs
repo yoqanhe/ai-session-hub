@@ -1,7 +1,7 @@
-import {execFileSync} from 'node:child_process'
-import {readdirSync,existsSync,realpathSync,readFileSync,statSync,lstatSync,copyFileSync,constants,chmodSync} from 'node:fs'
+import {execFileSync,spawn} from 'node:child_process'
+import {readdirSync,existsSync,realpathSync,readFileSync,statSync,lstatSync,copyFileSync,constants,chmodSync,mkdirSync,writeFileSync} from 'node:fs'
 import {join,dirname,basename,resolve,relative,isAbsolute} from 'node:path'
-import {homedir} from 'node:os'
+import {homedir,tmpdir} from 'node:os'
 import {DatabaseSync} from 'node:sqlite'
 import {randomUUID} from 'node:crypto'
 
@@ -130,7 +130,152 @@ export function worktree(db,workspace,a,file){
   const t=describe(row)
   if(op==='inspect'){
     const diff=(...flags)=>git(path,'diff','--no-ext-diff','--no-textconv',...flags,'--').slice(0,80000)
-    return {staged:diff('--cached'),diff:diff(),log:git(path,'log','-15','--format=%h %ad %s','--date=short')}
+    const porcelain=git(path,'-c','core.quotePath=false','status','--porcelain=v1','--untracked-files=all','--ignore-submodules=none').split('\n').filter(Boolean)
+    const changes={staged:[],unstaged:[],untracked:[]}
+    for(const line of porcelain){
+      const x=line[0],y=line[1],raw=line.slice(3)
+      if(x==='?'&&y==='?'){changes.untracked.push({file:raw,status:'?'});continue}
+      if(x&&x!==' '){
+        const arrow=raw.indexOf(' -> ')
+        if(arrow>0&&(x==='R'||x==='C'))changes.staged.push({file:raw.slice(arrow+4),oldFile:raw.slice(0,arrow),status:x})
+        else changes.staged.push({file:raw,status:x})
+      }
+      if(y&&y!==' '){
+        const arrow=raw.indexOf(' -> ')
+        changes.unstaged.push({file:arrow>0?raw.slice(arrow+4):raw,status:y})
+      }
+    }
+    const rawLog=git(path,'log','-30','--format=%H\x1f%h\x1f%ad\x1f%an\x1f%s','--date=short')
+    const commits=rawLog?rawLog.split('\n').filter(Boolean).map(line=>{
+      const [hash,short,date,author,...rest]=line.split('\x1f')
+      return {hash,short,date,author,subject:rest.join('\x1f')}
+    }):[]
+    return {staged:diff('--cached'),diff:diff(),log:git(path,'log','-15','--format=%h %ad %s','--date=short'),changes,commits}
+  }
+  if(op==='commitFiles'){
+    const commit=a.commit||''
+    if(!/^[0-9a-f]{4,40}$/i.test(commit))throw Error('无效的提交哈希')
+    const out=git(path,'-c','core.quotePath=false','diff-tree','--no-commit-id','--name-status','-r','--root',commit)
+    const files=out?out.split('\n').filter(Boolean).map(line=>{
+      const parts=line.split('\t')
+      const st=parts[0]||''
+      if((st.startsWith('R')||st.startsWith('C'))&&parts.length>=3)return {status:st[0],oldFile:parts[1],file:parts[2]}
+      return {status:st[0]||'M',file:parts[1]||''}
+    }).filter(f=>f.file):[]
+    return {commit,files}
+  }
+  if(op==='fileDiff'){
+    const file=a.file||'',section=a.section||'unstaged',oldFile=a.oldFile||file
+    if(!file||isAbsolute(file)||file.split(/[\\/]/).includes('..'))throw Error('无效的文件路径')
+    if(oldFile&&(isAbsolute(oldFile)||oldFile.split(/[\\/]/).includes('..')))throw Error('无效的原文件路径')
+    const MAX=512*1024
+    const readGit=spec=>{
+      try{
+        const buf=execFileSync('git',['--no-pager','show',spec],{cwd:path,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']})
+        const binary=buf.subarray(0,8192).includes(0)
+        if(binary)return {text:'',binary:true,truncated:false}
+        const truncated=buf.length>MAX
+        return {text:buf.subarray(0,MAX).toString('utf8'),binary:false,truncated}
+      }catch{return {text:'',binary:false,truncated:false}}
+    }
+    const readDisk=rel=>{
+      try{
+        const full=resolve(path,rel)
+        if(relative(path,full).startsWith('..'))return {text:'',binary:false,truncated:false}
+        const buf=readFileSync(full)
+        const binary=buf.subarray(0,8192).includes(0)
+        if(binary)return {text:'',binary:true,truncated:false}
+        const truncated=buf.length>MAX
+        return {text:buf.subarray(0,MAX).toString('utf8'),binary:false,truncated}
+      }catch{return {text:'',binary:false,truncated:false}}
+    }
+    let left,right,originalLabel='',modifiedLabel='',patch=''
+    if(section==='staged'){
+      left=readGit('HEAD:'+oldFile)
+      right=readGit(':'+file)
+      originalLabel='HEAD';modifiedLabel='暂存区'
+      try{patch=git(path,'diff','--cached','--no-ext-diff','--no-textconv','--',file).slice(0,80000)}catch{}
+    }else if(section==='unstaged'){
+      left=readGit(':'+file)
+      if(!left.text&&!left.binary)left=readGit('HEAD:'+file)
+      right=readDisk(file)
+      originalLabel='暂存区 / HEAD';modifiedLabel='工作区'
+      try{patch=git(path,'diff','--no-ext-diff','--no-textconv','--',file).slice(0,80000)}catch{}
+    }else if(section==='untracked'){
+      left={text:'',binary:false,truncated:false}
+      right=readDisk(file)
+      originalLabel='（新文件）';modifiedLabel='工作区'
+    }else if(section==='commit'){
+      const commit=a.commit||''
+      if(!/^[0-9a-f]{4,40}$/i.test(commit))throw Error('无效的提交哈希')
+      left=readGit(commit+'^:'+oldFile)
+      right=readGit(commit+':'+file)
+      originalLabel=commit.slice(0,7)+'^';modifiedLabel=commit.slice(0,7)
+      try{patch=git(path,'show','--format=','--no-ext-diff','--no-textconv',commit,'--',file).slice(0,80000)}catch{}
+    }else{
+      throw Error('无效的差异类型')
+    }
+    return {
+      file,section,
+      original:left.text,modified:right.text,
+      originalLabel,modifiedLabel,
+      binary:left.binary||right.binary,
+      truncated:left.truncated||right.truncated,
+      patch
+    }
+  }
+  if(op==='openDiffTool'){
+    const file=a.file||'',section=a.section||'unstaged',oldFile=a.oldFile||file
+    if(!file||isAbsolute(file)||file.split(/[\\/]/).includes('..'))throw Error('无效的文件路径')
+    const dir=join(tmpdir(),'ai-session-hub-diff-'+randomUUID().slice(0,8))
+    mkdirSync(dir,{recursive:true,mode:0o700})
+    const safeName=basename(file).replace(/[^a-zA-Z0-9._-]/g,'_')||'file'
+    const readGitBuf=spec=>{try{return execFileSync('git',['--no-pager','show',spec],{cwd:path,maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe']})}catch{return Buffer.alloc(0)}}
+    let leftPath=join(dir,'left-'+safeName),rightPath=join(dir,'right-'+safeName)
+    if(section==='staged'){
+      writeFileSync(leftPath,readGitBuf('HEAD:'+oldFile))
+      writeFileSync(rightPath,readGitBuf(':'+file))
+    }else if(section==='unstaged'){
+      const idx=readGitBuf(':'+file)
+      writeFileSync(leftPath,idx.length?idx:readGitBuf('HEAD:'+file))
+      const full=resolve(path,file)
+      if(existsSync(full)&&!relative(path,full).startsWith('..'))rightPath=full
+      else writeFileSync(rightPath,Buffer.alloc(0))
+    }else if(section==='untracked'){
+      writeFileSync(leftPath,Buffer.alloc(0))
+      const full=resolve(path,file)
+      if(existsSync(full)&&!relative(path,full).startsWith('..'))rightPath=full
+      else writeFileSync(rightPath,Buffer.alloc(0))
+    }else if(section==='commit'){
+      const commit=a.commit||''
+      if(!/^[0-9a-f]{4,40}$/i.test(commit))throw Error('无效的提交哈希')
+      writeFileSync(leftPath,readGitBuf(commit+'^:'+oldFile))
+      writeFileSync(rightPath,readGitBuf(commit+':'+file))
+    }else{
+      throw Error('无效的差异类型')
+    }
+    const candidates=process.platform==='darwin'
+      ? [
+          {bin:'/Applications/Cursor.app/Contents/Resources/app/bin/cursor',args:['--diff',leftPath,rightPath],name:'Cursor'},
+          {bin:'/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code',args:['--diff',leftPath,rightPath],name:'VS Code'},
+          {bin:'cursor',args:['--diff',leftPath,rightPath],name:'Cursor'},
+          {bin:'code',args:['--diff',leftPath,rightPath],name:'VS Code'},
+          {bin:'/usr/bin/opendiff',args:[leftPath,rightPath],name:'FileMerge'},
+        ]
+      : [
+          {bin:'cursor',args:['--diff',leftPath,rightPath],name:'Cursor'},
+          {bin:'code',args:['--diff',leftPath,rightPath],name:'VS Code'},
+        ]
+    for(const tool of candidates){
+      if(tool.bin.includes('/')&&!existsSync(tool.bin))continue
+      try{
+        const child=spawn(tool.bin,tool.args,{cwd:path,detached:true,stdio:'ignore'})
+        child.on('error',()=>{})
+        child.unref()
+        return `已使用 ${tool.name} 打开差异对比`
+      }catch{}
+    }
+    throw Error('未找到本地差异查看工具（Cursor / VS Code / FileMerge），请安装后重试')
   }
   if(!a.confirmed||a.head!==t.head||a.branch!==(t.branch||''))throw Error('请刷新并确认工作区与分支')
   if(id&&!db.prepare('SELECT 1 FROM sessions WHERE id=? AND archived=0').get(id))throw Error('请先选择进行中的任务')
